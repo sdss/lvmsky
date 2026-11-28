@@ -17,7 +17,7 @@ BASE = ['alt', 'az_sin', 'az_cos', 'airmass', 'moon_up_smooth', 'ecl_beta_deg', 
 GROUPS = {'moon': 2, 'zodi': 2, 'continuum': 2, 'mesospheric': 3, 'iono_red': 1, 'iono_rec': 2, 'oi_green': 1}
 
 
-def _model(ctx_names, iono_ctx_groups=None, seed=0):
+def _model(ctx_names, iono_ctx_groups=None, seed=0, **kwargs):
     torch.manual_seed(seed)
     return DualEncoderGroupHeadMLPCompressed(
         n_score=sum(GROUPS.values()),
@@ -36,6 +36,7 @@ def _model(ctx_names, iono_ctx_groups=None, seed=0):
         isolated_branches={'iono_red': (8,), 'iono_rec': (8,), 'oi_green': (8,)},
         isolated_branch_inputs=('iono_red', 'iono_rec', 'oi_green'),
         iono_ctx_groups=iono_ctx_groups,
+        **kwargs,
     ).eval()
 
 
@@ -70,6 +71,39 @@ def test_without_routing_every_path_sees_iono_columns():
         new = model(*x)
     assert not torch.allclose(ref['mesospheric'], new['mesospheric'])
     assert not torch.allclose(ref['oi_green'], new['oi_green'])
+
+
+def test_line_heads_read_direct_copies_of_iono_columns_and_sky_scores():
+    names = BASE + list(data.IONOSPHERE_FEATURE_NAMES)
+    n_iono = len(data.IONOSPHERE_FEATURE_NAMES)
+    plain = _model(names)
+    direct = _model(names, iono_head_groups=('mesospheric',))
+    scores = _model(names, iono_head_groups=('mesospheric',), iono_head_scores=('iono_red', 'iono_rec'))
+    width = lambda m: m.heads['mesospheric'][0].in_features  # noqa: E731
+    assert width(direct) == width(plain) + 3 * n_iono and 'iono_ctx_idx' not in direct.state_dict()
+    assert width(scores) == width(direct) + 2 * (GROUPS['iono_red'] + GROUPS['iono_rec'])
+    assert list(plain.state_dict()) == list(_model(names, iono_head_groups=()).state_dict())  # off by default
+    x = _inputs(len(names), np.random.default_rng(5))
+    red = sum(list(GROUPS.values())[: list(GROUPS).index('iono_red')])
+    with torch.no_grad():  # with the trunk frozen out, only a direct copy can carry a change
+        for m in (plain, direct, scores):
+            for q in list(m.sky_encoder.parameters()) + list(m.ctx_encoder.parameters()):
+                q.zero_()
+        ref = [m(*x)['mesospheric'] for m in (plain, direct, scores)]
+        x[2][:, len(BASE) :] += 5.0  # the iono_* columns of the near telescope
+        new = [m(*x)['mesospheric'] for m in (plain, direct, scores)]
+        assert torch.allclose(ref[0], new[0]) and not torch.allclose(ref[1], new[1])
+        x[1][:, red] += 5.0  # the SkyFar score of iono_red; the blend of 'mesospheric' does not use it
+        assert torch.allclose(new[1], direct(*x)['mesospheric'])
+        assert not torch.allclose(new[2], scores(*x)['mesospheric'])
+    for bad in (dict(iono_head_groups=('moon',)), dict(iono_head_groups=('iono_red',)),
+                dict(iono_head_groups=('mesospheric',), iono_ctx_groups=('iono_red',))):
+        with pytest.raises(ValueError, match='iono_head_groups'):
+            _model(names, **bad)
+    with pytest.raises(ValueError, match='iono_head_groups'):
+        _model(BASE, iono_head_groups=('mesospheric',))
+    with pytest.raises(ValueError, match='iono_head_scores'):
+        _model(names, iono_head_scores=('iono_red',))
 
 
 def test_old_checkpoint_loads_strictly():

@@ -166,6 +166,8 @@ class DualEncoderGroupHeadMLPCompressed(nn.Module):
         isolated_branch_inputs: Sequence[str] = (),
         fixed_blend_alpha: Mapping[str, float] | None = None,
         iono_ctx_groups: Sequence[str] | None = None,
+        iono_head_groups: Sequence[str] = (),
+        iono_head_scores: Sequence[str] = (),
     ) -> None:
         super().__init__()
         if not zodi_ctx_restriction:
@@ -210,8 +212,26 @@ class DualEncoderGroupHeadMLPCompressed(nn.Module):
         # ---- Shared-trunk heads (one per group) -------------------------------
         # Groups in ``isolated_branches`` get no trunk head (see the branch block below).
         self.isolated_branches = {str(g): tuple(int(v) for v in d) for g, d in (isolated_branches or {}).items()}
+        # Direct inputs of line heads (optional, off by default).  The trunk heads of ``iono_head_groups`` read,
+        # beside the trunk output, the ``iono_*`` ctx columns of the three telescopes and the SkyNear / SkyFar
+        # scores of the ``iono_head_scores`` groups.
+        self.iono_head_groups = tuple(str(g) for g in iono_head_groups)
+        self.iono_head_scores = tuple(str(g) for g in iono_head_scores)
+        iono_idx = [i for i, n in enumerate(self.ctx_names) if n.startswith("iono_")]
+        bad = [g for g in self.iono_head_groups
+               if g not in group_score_dims or g in self.isolated_branches or g in ("moon", "zodi", "continuum")]
+        if bad or (self.iono_head_groups and (not iono_idx or self.iono_ctx_groups is not None)):
+            raise ValueError(f"iono_head_groups needs iono_* ctx columns seen by every path, and trunk-head groups "
+                             f"other than moon; got {self.iono_head_groups}")
+        if self.iono_head_scores and (not self.iono_head_groups
+                                      or any(g not in group_score_dims for g in self.iono_head_scores)):
+            raise ValueError(f"iono_head_scores needs iono_head_groups and existing groups; got {self.iono_head_scores}")
+        # Not persistent: derived from ctx_names, so older checkpoints still load strictly.
+        self.register_buffer("iono_ctx_idx", torch.tensor(iono_idx, dtype=torch.long), persistent=False)
+        n_direct = 3 * len(iono_idx) + 2 * sum(int(group_score_dims[g]) for g in self.iono_head_scores)
         self.heads = nn.ModuleDict({
-            g: _make_shared_head(trunk_out, head_dim_for(head_dim, g), int(n_g))
+            g: _make_shared_head(trunk_out + (n_direct if g in self.iono_head_groups else 0),
+                                 head_dim_for(head_dim, g), int(n_g))
             for g, n_g in group_score_dims.items() if g not in self.isolated_branches
         })
 
@@ -418,6 +438,11 @@ class DualEncoderGroupHeadMLPCompressed(nn.Module):
             for g in self.airglow_branches
         }
 
+        if self.iono_head_groups:  # trunk output plus the direct copies: ionospheric context, listed sky scores
+            h_direct = torch.cat([h] + [c[:, self.iono_ctx_idx] for c in (sci_ctx, near_ctx, far_ctx)]
+                                 + [s[:, slice(*self._score_offsets[g])] for s in (near_score, far_score)
+                                    for g in self.iono_head_scores], dim=1)
+
         out: dict[str, torch.Tensor] = {}
         for g in self.group_score_dims:
             head = self.heads[g] if g in self.heads else self.airglow_branches[g]
@@ -455,7 +480,7 @@ class DualEncoderGroupHeadMLPCompressed(nn.Module):
             elif g in self.airglow_branches:
                 out[g] = blend + head(branch_in[g])
             else:
-                out[g] = blend + head(h)
+                out[g] = blend + head(h_direct if g in self.iono_head_groups else h)
         return out
 
 

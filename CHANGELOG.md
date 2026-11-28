@@ -4,6 +4,18 @@
 
 ### Changed
 
+- Sky-transfer network: line heads with direct inputs (2026-11-28). Two options of
+  `mlp_predictor.model.DualEncoderGroupHeadMLPCompressed`, off by default, plumbed through `trainer` and
+  `serialization`: `iono_head_groups` (trunk-head groups whose heads also read the `iono_*` context columns of the
+  three telescopes) and `iono_head_scores` (groups whose SkyNear / SkyFar scores those heads read as well). Saved
+  ensembles load unchanged. Together with `data.split_ionospheric_group` and a per-group `head_dim` they give
+  variant C of `experiments_skyml_oi_context_v1`: the deployed network with the ionospheric context as an input
+  and three line heads ([O I] 6300/6364 64, O I 7774+8446 96, [N I] 5199 32; `group_weight_overrides` 0.125,
+  0.25*sqrt(2), 0.125), both options set to the three groups. Held-out clean rows against the deployed ensemble:
+  O I 7774 0.0203 -> 0.0153 dex, 8446 0.0205 -> 0.0146, other components within the noise. No ensemble is
+  shipped; an ensemble trained this way runs through `sky_subtraction_block` unchanged (exposure 14771 reproduces
+  the experiment's product exactly).
+
 - Block `single`, `batch` and the legacy entry point accept `--no-bubble-qa` (2026-11-28). The plasma-bubble QA
   flag ran in every block run with no way to turn it off, and offline each uncached GNSS request waits for its
   timeout. The switch reaches `sky_subtraction.pipeline.run(bubble_qa=...)`, gives `BUBBLE = -1`, leaves the sky
