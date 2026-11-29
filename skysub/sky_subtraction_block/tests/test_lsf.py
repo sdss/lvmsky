@@ -90,6 +90,16 @@ def test_blue_channel_is_never_replaced_by_a_block():
         evaluate_block(base, {(1, c): dict(coef=coef, slit_knots=knots, qa=dict(status='Solved')) for c in 'RZ'}, 1, 300.)
 
 
+def test_survey_references_need_the_calibration_of_the_preparation(tmp_path):
+    from skysub.sky_decomp.lsf_reference import BUNDLED_CALIBRATION
+    from skysub.sky_subtraction_block.lsf import survey_references
+    # The calibration must be the one the preparation used; a missing recorded path means the bundled one.
+    record = dict(calibration=str(tmp_path / 'absent'), calibration_manifest={'other': 1})
+    with pytest.raises(ValueError, match='not the one of the preparation'):
+        survey_references(record, [1], np.arange(3.))
+    assert (BUNDLED_CALIBRATION / 'manifest.json').exists()
+
+
 def test_fwhm_batch_matches_profile_diagnostics():
     from skysub.sky_subtraction_block.lsf import offset_centers
     from skysub.sky_subtraction_block.science import fwhm_batch

@@ -10,7 +10,8 @@ Maps, in order of preference: UPC quarter-hourly UQRG, UPC rapid 2-hourly UPRG, 
 whose file is missing, truncated or unparsable falls through to the next source (UPC serves a truncated
 UQRG for 2025-11-26, for example); the source used is returned per row.  Daily files are cached in
 ``CACHE_DIR`` (override with the ``LVMSKY_IONEX_DIR`` environment variable) and never re-downloaded once
-present.  A time no source covers raises instead of producing NaN.
+present.  A time no source covers raises instead of producing NaN.  The per-corpus context tables are read from
+``CONTEXT_TABLE_DIR`` (override with ``LVMSKY_IONO_TABLES``).
 
 Run ``python -m mlp_predictor.ionosphere --oi-table PATH --out PATH`` from ``skysub/`` to build the
 per-exposure table for the Science, SkyE and SkyW telescopes.
@@ -300,7 +301,8 @@ def _pointings_from_oi_table(d):
 # One npz per corpus in CONTEXT_TABLE_DIR holds the features of every META row for the three ctx roles (sci, near,
 # far = the SCI / SKY_NEAR / SKY_FAR pointings), keyed by obstime_mjd.  The training augment reads them first, so a
 # known corpus needs no IONEX download; rows not found (new exposures, another corpus) are computed from IONEX.
-CONTEXT_TABLE_DIR = _SKYSUB / 'sky_decomp' / 'data' / 'ionosphere'
+# The directory is not in git: copy it to another machine and point LVMSKY_IONO_TABLES at the copy.
+CONTEXT_TABLE_DIR = Path(os.environ.get('LVMSKY_IONO_TABLES', _SKYSUB / 'sky_decomp' / 'data' / 'ionosphere'))
 ROLES = ('sci', 'near', 'far')
 _ROLE_KIND = {'sci': 'sci', 'near': 'sky1', 'far': 'sky2'}
 MIN_TABLE_ALT_DEG = 5.0

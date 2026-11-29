@@ -5,6 +5,28 @@ commands below on Utah. This record does not assert their processing counts or
 output quality. The decomposition command is the next step and has not been
 run as part of this work.
 
+## Stages and the files they hand over
+
+Each stage is one command of `python -m skysub` (run from the repository root; `python -m skysub --help` lists
+them, and the older module paths of each stage still work). It reads the files of the stages before it and writes its own; nothing is rebuilt by a
+later stage. Stages 1 to 6 are run once per data set (a DRP version, or the same version with new exposures).
+Stage 7 only reads the saved files.
+
+| # | Stage | Command | Reads | Writes |
+| --- | --- | --- | --- | --- |
+| 1-2 | Medians | `python -m skysub medians` | SFrames of the DRP version | median stack `STEM.fits` |
+| 3 | Decomposition | `python -m skysub decompose` | median stack, LSF references | coefficients of the three telescopes beside the stack |
+| 4 | Context | `python -m skysub context` | decomposition; solar activity, IONEX, GNSS, thermosphere models | context tables and corpus in `LVMSKY_IONO_TABLES` |
+| 5 | [O I] 6300 model | `python -m skysub oi-model` | decomposition, context tables | `<name>.pkl`, `.json`, `_cv.csv` |
+| 6 | Sky-transfer network | `python -m skysub train` | decomposition, context tables | ensemble `.pt`, `.pt.corpus.json` |
+| 7 | Sky subtraction | `python -m skysub single` / `batch` | CFrames, ensemble `.pt`, model `.pkl`, context tables | `lvmSFrame-skyml-block-<exposure>.fits` |
+
+`python -m skysub check --decomp-root DIR --stem STEM` reports, for these stages, which files exist, which are
+out of date and which command builds them (section "Check the files" below).
+
+When the data set changes, run stages 1 to 6 again in this order and pass the new files to stage 7. To apply
+trained models on another machine, copy the table directory, the `.pkl` and the `.pt` and run stage 7 only.
+
 ## Runtime and working directory
 
 Use the configured Python 3.11 scientific environment on Utah. The module
@@ -22,7 +44,7 @@ work and output paths are absolute.
 ## 1. Scan the Knox SFrames (user-reported run)
 
 ```bash
-python -m skysub.medians_computation.src.lvm_medians \
+python -m skysub medians \
   --work-dir /uufs/chpc.utah.edu/common/home/sdss/sdsswork/users/u6058164/gaia_fiber_matching_1.3.2_knox \
   scan \
   --sframes-root /uufs/chpc.utah.edu/common/home/sdss/sdsswork/lvm/spectro/redux/knox
@@ -35,7 +57,7 @@ spectra or download Gaia data.
 ## 2. Build medians (user-reported run)
 
 ```bash
-python -m skysub.medians_computation.src.lvm_medians \
+python -m skysub medians \
   --work-dir /uufs/chpc.utah.edu/common/home/sdss/sdsswork/users/u6058164/gaia_fiber_matching_1.3.2_knox \
   build-medians \
   --gaia-fibers-dir /uufs/chpc.utah.edu/common/home/sdss/sdsswork/users/u6058164/gaia_fiber_matching_1.3.2/gaia/fibers \
@@ -58,7 +80,7 @@ decompositions as a training corpus.
 ## 3. Decompose Science and both Sky medians (next step)
 
 ```bash
-python skysub/decompose_parallel.py \
+python -m skysub decompose \
   /uufs/chpc.utah.edu/common/home/sdss/sdsswork/users/u6058164/lvmsframe_median_stack_1.3.2_knox_gaia1over100.fits \
   --fit-model palacecorr-aijc-vnf-split-zodi-lsf-spline2d-solarblue \
   --blue-lsf reference \
@@ -100,36 +122,168 @@ stays at its input path. Use a new output directory for a different
 calibration or method. This is decomposition only; it neither trains the MLP
 nor writes sky-subtracted SFrames.
 
-## 4. Build the Science [O I] 6300 model
-
-One command after the decomposition (added 2026-11-28; run on the local knox 1.3.2 decomposition, not on Utah):
+## 4. Build the context
 
 ```bash
-python -m skysub.sky_subtraction_block.cli oi-model \
+python -m skysub context \
+  --decomp-root /uufs/chpc.utah.edu/common/home/sdss/sdsswork/users/u6058164/sky_decomposition_1.3.2_knox \
+  --stem lvmsframe_median_stack_1.3.2_knox_gaia1over100
+```
+
+The context is the state of the upper atmosphere at the time and the line of sight of every exposure of the
+stack, for each of the three telescopes:
+
+| Part | Content | Source |
+| --- | --- | --- |
+| solar and geomagnetic activity | F10.7 (daily and 81-day mean), Kp | GFZ archive |
+| ionosphere | vertical electron content, its gradients and rate of change, magnetic geometry at the pierce point | IONEX maps, IGRF |
+| irregularities | ROTI near the line of sight, plasma-bubble probability | GNSS station-days, Swarm climatology |
+| thermosphere | F-layer height and density, O2, O, N2 and temperature, winds, model [O I] 6300 and O I 7774 emission | IRI, NRLMSIS, HWM14 |
+| corpus | all of the above joined with the line coefficients of the decomposition, one row per exposure | the tables and the decomposition |
+
+The Moon, Sun and pointing geometry of an exposure is not part of this step; it comes from the exposure headers.
+
+The command builds the tables that are missing for the stack and downloads the solar activity archive; `--force`
+rebuilds all. Run it again when the stack gains exposures. This is the only step that
+needs network access (IONEX maps, GNSS station-days) and the thermosphere models (`python -m
+mlp_predictor.thermosphere build-hwm`, run once per machine from `skysub/`, needs gfortran). Every later step
+reads the tables. With the tables of the stack already in the table directory (see below) this step is skipped.
+
+## 5. Build the Science [O I] 6300 model
+
+One command after the context (run on the local knox 1.3.2 decomposition, not on Utah):
+
+```bash
+python -m skysub oi-model \
   --decomp-root /uufs/chpc.utah.edu/common/home/sdss/sdsswork/users/u6058164/sky_decomposition_1.3.2_knox \
   --stem lvmsframe_median_stack_1.3.2_knox_gaia1over100 \
   --out /uufs/chpc.utah.edu/common/home/sdss/sdsswork/users/u6058164/oi6300_models
 ```
 
-It builds the ionospheric context of the stack where it is missing (IONEX map table, GNSS ROTI table,
-thermosphere table, corpus, written under `skysub/sky_decomp/data/ionosphere/` of the checkout), selects the
+It reads the context tables of step 4 and stops when they are missing. It selects the
 training exposures, validates on held-out nights and writes `<name>.pkl`, `<name>.json` and `<name>_cv.csv`.
-It needs network access for the IONEX maps and the GNSS station-days, and the thermosphere models
-(`python -m mlp_predictor.thermosphere build-hwm`, run once from `skysub/`, needs gfortran). Details:
+Details:
 [skysub/mlp_predictor/OI6300_MODEL.md](skysub/mlp_predictor/OI6300_MODEL.md).
 
-## 5. Subtract the sky
+### Exposures the model is trained on
 
-Pass the saved model to the SkyML commands with `--oi-model FILE.pkl` (`python -m skysub.sky_subtraction`,
-`python -m skysub.sky_subtraction_block.cli single | batch`). The model's [O I] 6300 then replaces the ensemble
-coefficient of the line. Training the sky-transfer ensemble itself is still done from its notebook and is not
-part of these commands.
+The target is the [O I] 6300 measured on the Science spectrum, so the model is trained only on exposures where the
+Science field adds no [O I] of its own at the atmospheric wavelength. The rules (knox 1.3.2 counts; thresholds in
+`mlp_predictor/oi6300.py` and `oi6300_build.py`, saved in `<name>.json`):
+
+| Set | Rule | Rows |
+| --- | --- | ---: |
+| clean | in each telescope: at least 10 fibres in the median, log10 EW([O I] 6300) > 1.2, the lines 6300, 7774, 8446 and 5199 between 0.1 and 10^4 R at zenith; no pointing at ra = dec = 0 | 10,426 of 18,640 |
+| LMC+SMC | clean, Science field in the LMC or SMC: their own [O I] is redshifted off the atmospheric line | 1,121 |
+| gas-poor | clean, outside the Clouds, Halpha(Science) - Halpha(SkyNear) < 2 R and abs(b) > 10 deg | 3,713 |
+| training | LMC+SMC and gas-poor | 4,834 |
+
+In fields with gas the Science line holds the emission of the field as well, so the accuracy of the model is
+measured only on the training set. Step 2 of the model document gives the full table.
+
+### Data directories of the ionospheric context
+
+The context and the trained models are not in git. Three directories hold them:
+
+| Variable | Default (under `skysub/`) | Content |
+| --- | --- | --- |
+| `LVMSKY_IONO_TABLES` | `sky_decomp/data/ionosphere` | context tables and corpus of each stack, solar activity archive, bubble calibration (20 MB for knox 1.3.2) |
+| `LVMSKY_MODELS` | `models` | trained files: the ensemble `.pt` with its `.pt.corpus.json`, the [O I] 6300 model `.pkl` with its `.json` (the [O I] model is also looked for in `oi6300_models`) |
+| `LVMSKY_IONEX_DIR` | `ionosphere_cache` | downloads: IONEX maps, GNSS station-days (`roti/`), Swarm bubble index (`swarm_ibi/`), the HWM14 build (`hwm14/`) |
+
+```bash
+export LVMSKY_IONO_TABLES=/path/to/ionosphere_tables
+export LVMSKY_IONEX_DIR=/path/to/ionosphere_cache
+```
+
+Only the tables are needed to build the [O I] model, to train the network and to subtract the sky of exposures
+that are in the stack: copy the table directory to the machine and set `LVMSKY_IONO_TABLES`. The download
+directory is needed by the `context` step, by an exposure that is in no stored corpus (its context is then
+computed), and by the plasma-bubble QA flag (`--no-bubble-qa` skips it). The saved model (`<name>.pkl`) and the
+ensemble (`.pt`) are plain files passed by path.
+
+## 6. Train the sky-transfer network
+
+```bash
+export LVMCORE_DIR=/path/to/lvmcore
+python -m skysub train \
+  --decomp-root /uufs/chpc.utah.edu/common/home/sdss/sdsswork/users/u6058164/sky_decomposition_1.3.2_knox \
+  --stem lvmsframe_median_stack_1.3.2_knox_gaia1over100 \
+  --output /uufs/chpc.utah.edu/common/home/sdss/sdsswork/users/u6058164/models/mlp_ensemble_1.3.2_knox.pt
+```
+
+Write the ensemble into the model directory (`LVMSKY_MODELS`, see the data directories above) so that `check`
+finds it.
+
+It reads the decomposition and the context tables of step 4 and downloads nothing; a training row that is not in the tables stops the run. The network is the deployed
+dual-encoder model with the ionospheric context as an input and three line heads ([O I] 6300/6364, O I 7774+8446,
+[N I] 5199) that also read the ionospheric columns and the SkyNear / SkyFar scores of these lines; 10 seeds, 400
+epochs. The configuration is in `skysub/mlp_predictor/train.py`.
+
+- Rows: the exposures of the stack after the decomposition quality filters, without Science fields in the LMC and
+  SMC; the split into training, validation and test rows is by Moon phase with a fixed seed. The run prints the
+  counts (knox 1.3.2: 13,682 rows).
+- Output: the ensemble `.pt` and `<file>.pt.corpus.json` (stack, row count, hash of the training rows, sizes and
+  hashes of the input files).
+- The Moon and zodiacal model cache of the stack is built beside the decomposition on first use (about half an
+  hour on 8 cores); `python -m mlp_predictor.moon_model_cache PREFIX --n-workers 8` from `skysub/` builds it ahead.
+- `--seeds 42 43 --epochs 2` gives a short run that checks the inputs.
+
+The diagnostics of a trained ensemble stay in the notebook
+`skysub/notebook_sky_interpolation_triplet_dual_encoder_group_mlp_split_zodi_module.ipynb`.
+
+## 7. Subtract the sky
+
+```bash
+python -m skysub single /path/lvmCFrame-00047284.fits --gaia-dir /path/gaia/fibers
+python -m skysub batch --mjd 60955 --cpus 8
+```
+
+`single` and `batch` take the trained files from the standard locations: the ensemble is the only `.pt` of the
+model directory, and the [O I] 6300 model is the one built on the stack of that ensemble (model directory, then
+`skysub/oi6300_models`). Using the [O I] 6300 model is the default; it is left out only with `--no-oi-model` or
+when no such file exists. `--ml-model-file FILE.pt` and `--oi-model FILE.pkl` give the files explicitly, and are
+needed when the model directory holds several ensembles. The command prints the two files it uses.
+`python -m skysub.sky_subtraction` (the in-fiber method) still takes both files as options only. The model's [O I] 6300 then replaces the ensemble
+coefficient of the line.
+
+## Check the files
+
+```bash
+python -m skysub check \
+  --decomp-root /uufs/chpc.utah.edu/common/home/sdss/sdsswork/users/u6058164/sky_decomposition_1.3.2_knox \
+  --stem lvmsframe_median_stack_1.3.2_knox_gaia1over100
+```
+
+It builds, downloads and changes nothing. For each stage it prints one status and, when something is to be done,
+the command:
+
+| Status | Meaning |
+| --- | --- |
+| `ok` | the files exist and match the files they were built from |
+| `MISSING` | a file is not there |
+| `STALE` | the file was built from other files than the present ones of the stage before it; rebuild it |
+| `note` | usable, with a remark |
+
+What is compared:
+
+- medians and decomposition: the files exist; the decomposition is not older than the stack;
+- context: the four tables, the solar activity archive and the bubble calibration exist; each table is not older
+  than the files it is built from; the archive reaches the last exposure of the stack. If a table is missing, the
+  report says what the build downloads and whether HWM14 is built;
+- [O I] 6300 model: the sizes and hashes of the input files recorded in `<name>.json` against the present files;
+- ensemble: the input files recorded in `<file>.pt.corpus.json` against the present files. An ensemble trained
+  before these records existed is compared by file times only.
+
+The ensemble and the [O I] 6300 model are taken from the model directory (`LVMSKY_MODELS`), where a model belongs
+to the stack when its record names the stem; `--ml-model-file` and `--oi-model` check given files instead. The
+exit code is 1 when a stage is `MISSING` or `STALE`.
 
 ## Sky Subtraction interface compatibility
 
 The shared-LSF change preserves the public `run(...)` signatures of
 `skysub.sky_subtraction.pipeline` and `skysub.sky_subtraction_block.pipeline`.
-The Sky Subtraction command-line entry points and options are unchanged; `--oi-model` and the `oi-model` step were added later (2026-11-28) and are optional.
+The Sky Subtraction command-line entry points and options are unchanged; `--oi-model` and the `oi-model` step were added later (2026-11-28). Since 2026-11-29 the block commands `single` and `batch` use the ensemble and the [O I] 6300 model of the standard locations when the options are not given.
 Internal LSF loading and averaging moved into `sky_decomp.lsf_reference`;
 Sky Subtraction retains its existing CSV reference behavior.
 

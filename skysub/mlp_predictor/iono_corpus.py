@@ -9,18 +9,20 @@ it is also stored in the file as ``columns_json``.  All quantities are vertical 
 coefficients, which are as seen along each line of sight (divide by ``<arm>_vanrhijn_<h>km`` for zenith-equivalent).
 
 ``build_context`` builds the three tables and the corpus of a decomposed median stack in one call, skipping what
-exists (``paths``); ``exposure_columns`` computes the same quantities for any exposure (SkyML).  Run from ``skysub/``::
+exists (``paths``); ``exposure_columns`` gives the same quantities for any exposure (SkyML): read from a stored
+corpus, computed for an exposure that is in none.  Run from ``skysub/``::
 
     python -m mlp_predictor.iono_corpus --decomp-root DIR --stem STEM          # tables and corpus, what is missing
     python -m mlp_predictor.iono_corpus --plot sky_decomp/data/ionosphere/corpus/iono_corpus_<stem>.npz
 
-The build needs the corpus META and decomposition files; it downloads the IONEX maps and the GNSS station-days it
-does not have, and needs the ``thermosphere`` extra with HWM14 built (``python -m mlp_predictor.thermosphere
+The build needs the corpus META and decomposition files; it downloads the solar activity archive (F10.7, Kp; stored
+with the tables and read by every later step), the IONEX maps and the GNSS station-days it does not have, and needs the ``thermosphere`` extra with HWM14 built (``python -m mlp_predictor.thermosphere
 build-hwm``).
 """
 
 import argparse
 import json
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -29,8 +31,6 @@ from mlp_predictor import bubbles, ionosphere, roti, thermosphere
 
 ARMS = ('sci', 'near', 'far')
 LINES = {'ATOM_Or': '6300', 'ATOM_Orc_OI0777': '7774', 'ATOM_Orc_OI0845': '8446', 'ATOM_N': '5199', 'ATOM_Og': '5577'}
-DECOMP_ROOT = '/Users/ik52/obs/sas/sdsswork/users/u6058164/medians_1.3.2_knox/sky_decomposition_1.3.2_knox'
-DECOMP_STEM = 'lvmsframe_median_stack_1.3.2_knox_gaia1over100'
 
 _ROW = {  # per-exposure columns: unit, source, meaning
     'obstime_mjd': ('d', 'META', 'mid-exposure time, UT MJD'),
@@ -120,12 +120,54 @@ def _derived(t, mjd):
         t[f'{a}_bubble_p'] = bubbles.reach_probability(mjd, t[f'{a}_ipp_lon'], apex, t['f107']).astype(np.float32)
 
 
-def exposure_columns(mjd, alt, az, download=True):
-    """The corpus columns that need no decomposition, computed for any exposures.
+_PER_ARM = ('alt', 'az', 'ionex_source', *ionosphere._TABLE_FEATURES, *thermosphere.FEATURES, 'roti_max', 'roti_med',
+            'roti_n', 'vanrhijn_95km', 'vanrhijn_285km', 'local_time', 'bubble_p')
+EXPOSURE_COLUMNS = ('obstime_mjd', 'night_mjd', 'sun_alt_conjugate', 'f107', 'kp', 'f107_prev', 'f107a', 'ap',
+                    *(f'{a}_{k}' for a in ARMS for k in _PER_ARM))
+MAX_POINTING_DIFF_DEG = 0.05  # a stored row is the exposure only if the three telescopes point as stored
 
-    mjd (n,) mid-exposure UT MJD; alt, az: dicts arm -> (n,) [deg] for ``ARMS``.  Same functions and precision as
-    the corpus tables: IONEX maps, IRI / NRLMSIS / HWM14, GNSS station-days (downloaded if missing and
-    ``download``), Swarm bubble prior.  The per-event dVTEC columns are not computed.
+
+@lru_cache(maxsize=1)
+def stored():
+    """``EXPOSURE_COLUMNS`` of every corpus in the table directory, sorted by time (None without a corpus)."""
+    files = sorted((ionosphere.CONTEXT_TABLE_DIR / 'corpus').glob('iono_corpus_*.npz'))
+    if not files:
+        return None
+    parts = [np.load(f, allow_pickle=False) for f in files]
+    t = {k: np.concatenate([z[k] for z in parts]) for k in EXPOSURE_COLUMNS}
+    _, first = np.unique(t['obstime_mjd'], return_index=True)
+    return {k: v[first] for k, v in t.items()}
+
+
+def exposure_columns(mjd, alt, az, download=True):
+    """The corpus columns that need no decomposition (``EXPOSURE_COLUMNS``) for any exposures.
+
+    mjd (n,) mid-exposure UT MJD; alt, az: dicts arm -> (n,) [deg] for ``ARMS``.  An exposure of a stored corpus
+    (same time within 1e-7 d, same pointings within ``MAX_POINTING_DIFF_DEG``) is read from the corpus; this needs
+    no download cache and no thermosphere model.  Any other exposure is computed (``compute_columns``).
+    """
+    mjd = np.atleast_1d(np.asarray(mjd, np.float64))
+    tab = stored()
+    row = np.full(mjd.size, -1) if tab is None else _match(tab['obstime_mjd'], mjd)
+    for a in ARMS if tab is not None else ():
+        row = np.where(np.abs(tab[f'{a}_alt'][row] - np.asarray(alt[a], float)) < MAX_POINTING_DIFF_DEG, row, -1)
+    new = row < 0
+    if new.all():
+        return compute_columns(mjd, alt, az, download)
+    t = {k: tab[k][row] for k in EXPOSURE_COLUMNS}
+    if new.any():
+        c = compute_columns(mjd[new], {a: np.asarray(alt[a])[new] for a in ARMS},
+                            {a: np.asarray(az[a])[new] for a in ARMS}, download)
+        for k in EXPOSURE_COLUMNS:
+            t[k][new] = c[k]
+    return t
+
+
+def compute_columns(mjd, alt, az, download=True):
+    """``EXPOSURE_COLUMNS`` computed with the functions and the precision of the corpus tables.
+
+    IONEX maps, IRI / NRLMSIS / HWM14, GNSS station-days (downloaded if missing and ``download``), Swarm bubble
+    prior.  The per-event dVTEC columns are not computed.
     """
     from mlp_predictor import data
 
@@ -161,8 +203,14 @@ def build_context(decomp_root, stem, workers=4, force=False):
     cfg = DataConfig()
     cfg.decomp_data_root, cfg.decomp_stem = str(decomp_root), stem
     p = paths(stem)
+    print(f'context: tables in {ionosphere.CONTEXT_TABLE_DIR}, downloads in {ionosphere.CACHE_DIR}', flush=True)
     for f in p.values():
         f.parent.mkdir(parents=True, exist_ok=True)
+    from mlp_predictor import data
+
+    # Solar activity (F10.7, Kp) is downloaded here and only here; every later step reads the stored archive.
+    data.load_solar_activity_table(
+        force_refresh=force or not data.solar_activity_path().exists() or not all(f.exists() for f in p.values()))
 
     def step(key, make):
         nonlocal force
@@ -184,10 +232,11 @@ def build_context(decomp_root, stem, workers=4, force=False):
     step('corpus', lambda: build(p['corpus'], decomp_root, stem))
     ionosphere._bundled_tables.cache_clear()
     thermosphere.bundled_table.cache_clear()
+    stored.cache_clear()
     return p
 
 
-def build(out, decomp_root=DECOMP_ROOT, decomp_stem=DECOMP_STEM, training_mjd=None):
+def build(out, decomp_root, decomp_stem, training_mjd=None):
     """Join the three context tables of ``decomp_stem`` (``paths``) with the decomposition into the corpus."""
     from astropy.table import Table
 
@@ -290,16 +339,18 @@ def load(path):
     return {c: z[c] for c in cols}, cols
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--out', help='build only the corpus, into this .npz (the three tables must exist)')
     ap.add_argument('--force', action='store_true', help='rebuild the tables and the corpus even if they exist')
     ap.add_argument('--workers', type=int, default=4, help='parallel downloads of GNSS station-days')
     ap.add_argument('--training-triplet', help='pickled filtered triplet: marks in_training_set')
-    ap.add_argument('--decomp-root', default=DECOMP_ROOT, help='directory of the median stack and its decompositions')
-    ap.add_argument('--stem', default=DECOMP_STEM, help='median-stack file stem (file name without .fits)')
+    ap.add_argument('--decomp-root', help='directory of the median stack and its decompositions')
+    ap.add_argument('--stem', help='median-stack file stem (file name without .fits)')
     ap.add_argument('--plot', help='write histograms of this corpus next to it (figs/)')
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
+    if not (args.decomp_root and args.stem) and (args.out or not args.plot):
+        ap.error('--decomp-root and --stem are required to build')
     if args.out:
         tm = None
         if args.training_triplet:

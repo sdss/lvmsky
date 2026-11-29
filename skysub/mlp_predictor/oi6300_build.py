@@ -5,18 +5,17 @@ method are described in ``oi6300.py``)::
 
     python -m mlp_predictor.oi6300_build --decomp-root ROOT --stem STEM --out DIR
         [--sci-lines [oh o2 5577 7774 8446]] [--no-sky-field] [--members 5] [--name NAME] [--no-cv]
-        [--rebuild-context] [--workers 4] [--corpus FILE]
+        [--corpus FILE]
 
-Without options it builds the default model: Science lines OH, O2, 5577, 7774, 8446 and the night field.  It first
-builds what is missing of the ionospheric context of the stack (``iono_corpus.build_context``: ionosphere, ROTI and
-thermosphere tables, then the corpus), so a new DRP version needs this one command after the decomposition.
+Without options it builds the default model: Science lines OH, O2, 5577, 7774, 8446 and the night field.  It reads
+the context corpus of the stack (``iono_corpus``; its ionosphere and thermosphere columns are inputs of the model)
+and stops when the corpus is missing: the context is its own step (``python -m skysub context``).
 
 Input files: ``ROOT/STEM.fits`` (median stack: WAVE, FLUX_*, META), ``ROOT/STEM_meta_only.fits``, the decompositions
 ``ROOT/STEM_decomp_{sci,sky1}<suffix>.fits`` (RESID) and ``ROOT/STEM_{sci,sky1,sky2}_meta_coef<suffix>.fits`` (COEF).
 
 Steps, one function each; call them from a notebook to change any of them:
 
-    iono_corpus.build_context -> context tables and corpus of the stack (skipped where they exist)
     build_table     -> table of the ``oi6300.inputs`` columns and per-row quantities of the selection
     row_sets        -> clean rows, LMC+SMC, application domain, gas-poor, training rows
     control_lines   -> Science/SkyNear OH and O2 ratios (inputs ``'oh'``, ``'o2'``)
@@ -275,9 +274,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     p.add_argument('--decomp-root', required=True, help='directory of the median stack and its decompositions')
     p.add_argument('--stem', required=True, help='median-stack file stem (file name without .fits)')
-    p.add_argument('--corpus', help='use this ionosphere corpus .npz and build no context')
-    p.add_argument('--rebuild-context', action='store_true', help='rebuild the context tables and the corpus')
-    p.add_argument('--workers', type=int, default=4, help='parallel downloads of GNSS station-days')
+    p.add_argument('--corpus', help='use this ionosphere corpus .npz instead of the one of the table directory')
     p.add_argument('--out', required=True, help='output directory')
     p.add_argument('--name', help='output file stem (default: oi6300_model[_<lines>]_ens<members>)')
     p.add_argument('--sci-lines', nargs='*', default=list(DEFAULT_SCI_LINES),
@@ -294,8 +291,9 @@ def main(argv=None):
 
     dcfg = PipelineConfig().data
     dcfg.decomp_data_root, dcfg.decomp_stem = args.decomp_root, args.stem
-    corpus = Path(args.corpus) if args.corpus else iono_corpus.build_context(
-        args.decomp_root, args.stem, args.workers, args.rebuild_context)['corpus']
+    corpus = Path(args.corpus) if args.corpus else iono_corpus.paths(args.stem)['corpus']
+    if not corpus.exists():  # the model reads the ionosphere and thermosphere columns of the corpus; it builds none
+        p.error(f'no context corpus {corpus}: build the context of the stack first (python -m skysub context)')
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     name = args.name or '_'.join(

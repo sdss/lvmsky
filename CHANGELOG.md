@@ -2,7 +2,74 @@
 
 ## Unreleased
 
+### Added
+
+- Block command `train`: the sky-transfer ensemble is trained from the command line (2026-11-29). New module
+  `mlp_predictor.train` with the steps of the notebook of `experiments_skyml_oi_context_v1`, variant C (deployed
+  network, ionospheric context as an input, three line heads with direct inputs): load and filter the rows, add
+  the context, fit the compressors, train the seeds, save the ensemble and `<file>.pt.corpus.json`. Its
+  configuration equals the notebook's (compared key by key). It reads the ionospheric context from the tables
+  only and stops when a training row is not in them. `SKY_SUBTRACTION_PROCEDURE.md` has a table of the stages
+  with the files each reads and writes, and the rules that select the training exposures of the [O I] 6300 model.
+
+- `single` and `batch` use the trained files of the standard locations (2026-11-29). Without `--ml-model-file`
+  the ensemble is the only `.pt` of the model directory (`LVMSKY_MODELS`, default `skysub/models`); without
+  `--oi-model` the [O I] 6300 model is the one built on the stack of that ensemble (model directory, then
+  `skysub/oi6300_models`; the default variant when there are several). Using the [O I] 6300 model is now the
+  default of these two commands: it is left out with the new `--no-oi-model` or when no file exists. Before,
+  the ensemble was required and the [O I] model was used only when given. The legacy entry point and
+  `skysub.sky_subtraction` are unchanged. The command prints the files it uses.
+
+- `oi-model` no longer builds the context (2026-11-29). It reads the corpus of the stack from the table directory
+  and stops with a message naming the `context` step when it is missing; `--rebuild-context` and `--workers` are
+  removed.
+
+- Command `check` (2026-11-29): `python -m skysub check --decomp-root DIR --stem STEM` (module
+  `mlp_predictor.check`) reports for every stage of a stack whether its files exist, whether they were built from
+  the present files of the stage before, and which command to run; it builds and downloads nothing and exits
+  with 1 when a stage is missing or stale. The [O I] 6300 model is compared through the input-file hashes of its
+  `.json`; `train` now writes the same record into `<file>.pt.corpus.json`. New model directory `LVMSKY_MODELS`
+  (default `skysub/models`) is where `check` looks for the ensemble and the [O I] model of the stack when no file
+  is given. On knox 1.3.2 with ensemble C given: every stage `ok`.
+
+- One command line for every stage: `python -m skysub COMMAND` (2026-11-29). New `skysub/__main__.py` runs the
+  block command line, which gains `medians` (forwards to `lvm_medians`) and `decompose` (forwards to
+  `decompose_parallel`) beside `context`, `oi-model`, `train`, `single` and `batch`. The module paths of each
+  stage still work.
+
+- Solar activity belongs to the context step (2026-11-29). The GFZ archive of F10.7 and Kp is stored in the table
+  directory (`solar_activity/`) and downloaded only by `context` (when a table is built, with `--force`, or when
+  the file is missing). Every other step reads the stored file; before, any step downloaded it into
+  `solar_activity_cache/` of the working directory when the file was missing or older than 7 days. A missing
+  file, or an exposure later than the end of the archive, is now an error that names the `context` step. The
+  `context` help and the procedure list what the context holds.
+
 ### Changed
+
+- Block method: a Sky fiber is rendered with its own survey B LSF (2026-11-30).
+  The SKY row of a usable SkyE / SkyW fiber is the telescope median decomposition rendered with the block R/Z
+  surface at the fiber and, now, the survey B LSF of that fiber from the bundled calibration, as for a Science
+  fiber; before, B was the telescope median LSF. No extension is added:
+  `SkyBlockReconstructor.global_state` reads the same calibration, and a product without
+  `block_settings.sky_fiber_blue_lsf` is reconstructed with the median B LSF as before. Exposure 47284:
+  Science SKY and the R/Z SKY of the 117 Sky fibers are unchanged; Sky-fiber residual rms within 6 A of
+  [O I] 5577 is 0.69 of the former value, 0.994 over the whole B channel.
+- SkyML reads the ionospheric context of a corpus exposure from the stored corpus (2026-11-29).
+  `iono_corpus.exposure_columns` returns the stored row of an exposure found in a corpus of the table directory
+  (time within 1e-7 d, the three pointings within 0.05 deg) and computes only the others (`compute_columns`, the
+  former body). Applying the [O I] 6300 model to corpus exposures therefore needs no download cache and no HWM14,
+  and uses the values the model was built on: computed values differ from the stored ones by up to 1-2% in the
+  thermosphere columns (300 knox exposures). Exposure 47284 through block `single` with an empty
+  `LVMSKY_IONEX_DIR` and `--no-bubble-qa`: model applied, `ATOM_Or` 145.3514 (145.3509 with computed context),
+  nothing downloaded. New block command `context` (the build of the tables as its own step, forwarding to
+  `mlp_predictor.iono_corpus`). Test: `test_iono_corpus.py::test_exposure_of_a_stored_corpus_is_read_and_another_one_is_computed`.
+
+- Ionospheric context tables can live outside the checkout (2026-11-29). `mlp_predictor.ionosphere.CONTEXT_TABLE_DIR`
+  (context tables and corpus of each stack, bubble calibration; not in git) is taken from the environment variable
+  `LVMSKY_IONO_TABLES` when set, as the download cache already is from `LVMSKY_IONEX_DIR`; the default locations are
+  unchanged. `iono_corpus.build_context` prints both directories. `iono_corpus` no longer has a default stack on a
+  local path: `--decomp-root` and `--stem` are required to build, and `build()` takes them as arguments.
+  `SKY_SUBTRACTION_PROCEDURE.md` describes the two directories and calls the decomposition as a module.
 
 - Sky-transfer network: line heads with direct inputs (2026-11-28). Two options of
   `mlp_predictor.model.DualEncoderGroupHeadMLPCompressed`, off by default, plumbed through `trainer` and

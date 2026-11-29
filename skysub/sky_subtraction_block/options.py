@@ -16,13 +16,18 @@ HELP = {
     ),
     "ensemble": (
         "Trained ML model archive (.pt) used for ordinary sky inference, not training. "
-        "Required unless reusing same-exposure saved state. Intermediate calculations stay "
+        "Default: the only .pt of the model directory (LVMSKY_MODELS, default skysub/models). "
+        "Required when there is none, unless reusing same-exposure saved state. Intermediate calculations stay "
         "in memory; no preliminary FITS is written by default. --ensemble is a compatible alias."
     ),
     "oi_model": (
         "Saved [O I] 6300 model (.pkl written by `oi-model`, mlp_predictor.oi6300_build). Its Science "
         "[O I] 6300 replaces the ML coefficient of the line and is an input of an ML model trained with it. "
-        "Unset: the ML coefficient is used. Ignored when saved state is reused."
+        "Default: the model of the model directory or skysub/oi6300_models built on the stack of the "
+        "ML model; without such a file the ML coefficient is used. Ignored when saved state is reused."
+    ),
+    "no_oi_model": (
+        "Do not use the [O I] 6300 model: the line keeps the ML coefficient."
     ),
     "no_bubble_qa": (
         "Skip the plasma-bubble QA flag (GNSS ROTI). The flag never changes the sky; computing it downloads "

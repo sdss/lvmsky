@@ -46,17 +46,22 @@ python -m skysub.sky_subtraction_block.cli batch \
   --mjd 60325:60330 --max-exposures 3 --ml-model-file /models/trained-sky.pt --dry-run
 ```
 
-`oi-model` builds the dedicated [O I] 6300 model for a decomposed median stack; it is the step between the
-decomposition and `single` / `batch` when the DRP version or the corpus changes:
+The same command line runs every stage of the pipeline, and `python -m skysub` is its short name: `medians`,
+`decompose`, `context`, `oi-model`, `train`, `single`, `batch`, and `check`, which reports the files of every stage
+that are missing or out of date (`python -m skysub --help`). `context` builds the
+context tables of a decomposed median stack: solar activity, ionosphere, thermosphere (`context --decomp-root DIR
+--stem STEM`; the only step with downloads). `oi-model` then builds the dedicated [O I] 6300 model and `train`
+trains the sky-transfer ensemble (`train --decomp-root DIR --stem STEM --output FILE.pt`); these are the steps
+between the decomposition and `single` / `batch` when the DRP version or the corpus changes. The order, the files
+each step reads and writes, and the exposures the [O I] model is trained on are in `SKY_SUBTRACTION_PROCEDURE.md`:
 
 ```sh
-python -m skysub.sky_subtraction_block.cli oi-model \
+python -m skysub oi-model \
   --decomp-root /data/sky_decomposition_1.3.2_knox \
   --stem lvmsframe_median_stack_1.3.2_knox_gaia1over100 --out /models/oi6300
 ```
 
-It builds what is missing of the ionospheric context of the stack (IONEX map, GNSS ROTI and thermosphere tables,
-corpus; downloads included), selects the training exposures, validates on held-out nights and saves the model.
+It reads the context tables (it stops when they are missing), selects the training exposures, validates on held-out nights and saves the model.
 Its options are those of `python -m mlp_predictor.oi6300_build` (`oi-model --help`); the method, the files and
 the accuracy are in `skysub/mlp_predictor/OI6300_MODEL.md`. `--oi-model FILE` of `single`, `batch` and the legacy
 entry point then replaces the ML coefficient of the line with the model's value; the file enters the product
@@ -147,7 +152,9 @@ worker logs stay beside it. The run-record directory is printed once at
 startup. `--no-progress` and noninteractive runs print the final timing
 summary without a live panel. Dry runs and DEBUG retain the full per-exposure plan.
 
-The trained model is selected by `--ml-model-file FILE`; `--ensemble FILE`
+Without options `single` and `batch` use the only ensemble `.pt` of the model directory (`LVMSKY_MODELS`, default
+`skysub/models`) and the [O I] 6300 model built on the same stack; `--no-oi-model` leaves the [O I] model out.
+The trained model is selected explicitly by `--ml-model-file FILE`; `--ensemble FILE`
 remains accepted by all three entry points. Ordinary operation computes
 intermediate state in memory and writes the final SFrame. `--keep-preparation`
 explicitly enables an additional snapshot for later `--reuse-state FILE`
@@ -195,7 +202,7 @@ Local real-data commands and product checks are stored under
 2. Assign each selected Sky fiber its telescope-median component coefficients and freeze them for the block fit. Only with `--fit-sky-fibers`, fit individual nonnegative component coefficients with the telescope-median LSF and O2 temperature fixed before freezing them.
 3. Solve one native-pixel weighted least-squares QP for each of six spectrograph × (R, Z) blocks. The LSF density is `sum H[k,q,s] M[k](offset) B[q](wavelength) S[s](fiberid)`. The initial slit model uses four cubic B-spline controls over the full spectrograph fiber-ID range. The wavelength basis is the existing four-control cubic basis. SkyE and SkyW use their own component coefficients and telescope transmission arrays.
 4. Enforce `H >= 0` and `sum_k H[k,q,s] = 1` for every wavelength/slit control pair. The centroid is unconstrained by default; `--centered` (`centered=True`) also enforces `sum_k mu[k] H[k,q,s] = 0`, with `mu[k]` the exact first moment of the normalized cubic M-spline. Partition of unity propagates the equalities to every wavelength and slit position. There is no wavelength-solution shift or added shape/width constraint. Native IVAR supplies weights; input/protected-line masks apply. Five Angstroms at channel edges are trimmed from the fit because the affine designs hold neighboring-channel leakage fixed.
-5. Evaluate the fitted R and Z surfaces at each Science fiber, keep that fiber's survey B LSF, and render the common ML coefficients with this LSF. Apply the sky-arm residual transfer and Science-median OH correction to every fiber, through the shared renderer. The transfer follows the current `residual_*` settings whatever the preparation recorded; the block product records them and the science-line velocities in `SKYML_META`. Render each usable SkyE/SkyW fiber as its telescope median model with the block R/Z surface at that fiber (B: telescope median LSF). Store the actual final SKY and FLUX = observed − SKY for Science and Sky fibers.
+5. Evaluate the fitted R and Z surfaces at each Science fiber, keep that fiber's survey B LSF, and render the common ML coefficients with this LSF. Apply the sky-arm residual transfer and Science-median OH correction to every fiber, through the shared renderer. The transfer follows the current `residual_*` settings whatever the preparation recorded; the block product records them and the science-line velocities in `SKYML_META`. Render each usable SkyE/SkyW fiber as its telescope median model with the block R/Z surface at that fiber and the fiber's own survey B LSF, the same bundled calibration that gives the Science fibers their B LSF. Store the actual final SKY and FLUX = observed − SKY for Science and Sky fibers.
 
 ```sh
 python -m skysub.sky_subtraction_block /path/lvmCFrame-00059750.fits \

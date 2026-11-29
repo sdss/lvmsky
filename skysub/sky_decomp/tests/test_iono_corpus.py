@@ -36,6 +36,31 @@ def test_match_takes_the_nearer_neighbour_within_the_tolerance():
     assert list(_match(np.array([1.0]), np.array([1.0, 3.0]))) == [0, -1]
 
 
+def test_exposure_of_a_stored_corpus_is_read_and_another_one_is_computed(tmp_path, monkeypatch):
+    rows = {k: np.array(['UQRG', 'UQRG']) if k.endswith('ionex_source') else np.array([1.0, 2.0])
+            for k in iono_corpus.EXPOSURE_COLUMNS}
+    rows['obstime_mjd'] = np.array([60000.1, 60000.2])
+    (tmp_path / 'corpus').mkdir()
+    np.savez(tmp_path / 'corpus' / 'iono_corpus_stem.npz', **rows)
+    monkeypatch.setattr(ionosphere, 'CONTEXT_TABLE_DIR', tmp_path)
+    iono_corpus.stored.cache_clear()
+    computed = []
+
+    def compute(mjd, alt, az, download=True):
+        computed.append(list(mjd))
+        fill = lambda k: 'CODG' if k.endswith('ionex_source') else 9.0  # noqa: E731
+        return {k: np.full(len(mjd), fill(k)) for k in iono_corpus.EXPOSURE_COLUMNS}
+
+    monkeypatch.setattr(iono_corpus, 'compute_columns', compute)
+    point = lambda *v: {a: np.array(v) for a in iono_corpus.ARMS}  # noqa: E731
+    t = iono_corpus.exposure_columns([60000.2], point(2.0), point(0.0))
+    assert computed == [] and t['sci_vtec'][0] == 2.0  # stored: nothing is computed
+    t = iono_corpus.exposure_columns([60000.1, 60000.2, 60000.3], point(1.0, 2.5, 1.0), point(0.0, 0.0, 0.0))
+    assert computed == [[60000.2, 60000.3]]  # another pointing at a stored time, and a time that is not stored
+    assert list(t['far_hmf2']) == [1.0, 9.0, 9.0] and list(t['near_ionex_source']) == ['UQRG', 'CODG', 'CODG']
+    iono_corpus.stored.cache_clear()
+
+
 def test_build_context_skips_what_exists_and_rebuilds_what_follows(tmp_path, monkeypatch):
     made = []
     files = {k: tmp_path / f'{k}.npz' for k in ('iono', 'roti', 'thermo', 'corpus')}
@@ -52,6 +77,11 @@ def test_build_context_skips_what_exists_and_rebuilds_what_follows(tmp_path, mon
     monkeypatch.setattr(iono_corpus.roti, 'build_table', maker('roti'))
     monkeypatch.setattr(iono_corpus.thermosphere, 'build_table', maker('thermo'))
     monkeypatch.setattr(iono_corpus, 'build', maker('corpus'))
+    from mlp_predictor import data
+    solar = []  # the solar activity archive is downloaded only when something is built
+    (tmp_path / 'solar.txt').touch()
+    monkeypatch.setattr(data, 'solar_activity_path', lambda: tmp_path / 'solar.txt')
+    monkeypatch.setattr(data, 'load_solar_activity_table', lambda force_refresh=False: solar.append(force_refresh))
     assert iono_corpus.build_context('root', 'stem') == files
     assert made == ['iono', ('fetch', [60000, 60001]), 'roti', 'thermo', 'corpus']
     made.clear()
@@ -63,3 +93,4 @@ def test_build_context_skips_what_exists_and_rebuilds_what_follows(tmp_path, mon
     made.clear()
     iono_corpus.build_context('root', 'stem', force=True)
     assert [m if isinstance(m, str) else m[0] for m in made] == ['iono', 'fetch', 'roti', 'thermo', 'corpus']
+    assert solar == [True, False, True, True]

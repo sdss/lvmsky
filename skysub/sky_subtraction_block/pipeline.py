@@ -23,7 +23,7 @@ from skysub.sky_subtraction.product import file_identity,lsf_hdus,lvmsframe_layo
 from skysub.sky_decomp import reliability as rel
 from skysub.sky_subtraction.reconstruction import SkyMLReconstructor
 from skysub.sky_subtraction.rendering import arm_sky,exposure_line_masks,fwhm_grid
-from .lsf import FIT_CHANNELS,component_matrices,individual_coefficients,channel_tensors,evaluate_block,fit_supported_block,resize_state
+from .lsf import FIT_CHANNELS,component_matrices,individual_coefficients,channel_tensors,evaluate_block,fit_supported_block,resize_state,survey_references
 from .science import evaluate_science
 
 LOG=logging.getLogger(__name__)
@@ -53,7 +53,7 @@ def _fit_sky(index):
 
 def _render_arm(index):
     w=_WORK; r=w['renderer']; label=str(w['slit']['telescope'][index]).strip()
-    state=evaluate_block(w['templates'][label],w['blocks'],w['slit']['spectrographid'][index],w['slit']['fiberid'][index])
+    state=evaluate_block(w['arm_references'][int(w['slit']['fiberid'][index])],w['blocks'],w['slit']['spectrographid'][index],w['slit']['fiberid'][index])
     return state,arm_sky(r.model(label),r.h['MED_COEF'].data[r.labels.index(label)],state).astype('f4')
 
 
@@ -195,9 +195,10 @@ def run(input_path, *, output=None, seed=None, ensemble=None, gaia_dir=None, job
         LOG.info('Evaluating %s Science fibers from the global blocks',len(science))
         method='sky_block_centered' if centered else 'sky_block'
         sky,states,widths=evaluate_science(r,blocks,slit,science,lsf_row)
-        # Sky fibers: telescope median model with the block R/Z surface at the fiber; B is the telescope median LSF.
+        # Sky fibers: telescope median model with the block R/Z surface at the fiber and the fiber's own survey B LSF.
         arm_rows=np.flatnonzero(np.isin(np.char.strip(np.asarray(slit['telescope']).astype(str)),[l for l in common.SKY_ARMS if l not in failed])&(slit['fibstatus']==0))
         _WORK['blocks']=blocks
+        _WORK['arm_references']=survey_references(r.provenance,np.asarray(slit['fiberid'])[arm_rows],wave)
         arm=list(_mapped(_render_arm,arm_rows,jobs))
         for row,(state,spectrum) in zip(arm_rows,arm,strict=True):sky[row]=spectrum
         applied=np.concatenate([science,arm_rows])
@@ -250,7 +251,8 @@ def run(input_path, *, output=None, seed=None, ensemble=None, gaia_dir=None, job
             residual_line_protection=r.settings.residual_line_protection)
         provenance.setdefault('residual_correction',{})['line_protection_velocities_km_s']=velocities
         provenance.update(block_timing=block_timing,input=str(input_path),method=method,preparation=str(seed_path) if seed_path else 'in-memory',preparation_stat=file_identity(seed_path) if seed_path else None,
-            block_settings=dict(fitted_channels='RZ',blue_lsf='each Science fiber keeps its survey LSF from the preparation; B is not fitted',offset_basis=offset_count,wave_basis=wave_count,slit_basis=slit_count,slit_degree=3,coordinate='SLITMAP.fiberid within spectrograph',
+            block_settings=dict(fitted_channels='RZ',blue_lsf='each Science fiber keeps its survey LSF from the preparation; B is not fitted',
+                sky_fiber_blue_lsf='survey',offset_basis=offset_count,wave_basis=wave_count,slit_basis=slit_count,slit_degree=3,coordinate='SLITMAP.fiberid within spectrograph',
                 wavelength_solution='input, unchanged',constraints='nonnegative, unit integral'+(', zero first moment' if centered else '; no centroid constraint')+' at all wavelength/slit control pairs',
                 regularization=dict(offset_roughness=offset_roughness,wave_roughness=wave_roughness,slit_roughness=slit_roughness,reference_prior=reference_prior,
                     scaling='mean diagonal of native-IVAR data Hessian; coefficient second differences; prior target: projected Science median LSF'),
@@ -261,7 +263,7 @@ def run(input_path, *, output=None, seed=None, ensemble=None, gaia_dir=None, job
                 coverage_policy='channel-valid fibers only; >=2*slit_basis distinct positions; full slit rank and condition <=1000; '
                 'Sky convex hull covers full spectrograph domain; maximum gap <=2*maximum physical Sky-fiber gap; '
                 'otherwise entire-block Science-median reference fallback; solver failures also use reference fallback',
-                sky_fiber_model='SkyE/SkyW rows: telescope median decomposition rendered with the block R/Z surface at the fiber and the median B LSF; '
+                sky_fiber_model='SkyE/SkyW rows: telescope median decomposition rendered with the block R/Z surface at the fiber and the survey B LSF of the fiber; '
                 'FLUX is a residual of the fibers that build the LSF and the median, not an independent test'),
             block_code_sha256={p.name:common.sha256(p) for p in Path(__file__).parent.glob('*.py')},
             elapsed_seconds=time.perf_counter()-started)

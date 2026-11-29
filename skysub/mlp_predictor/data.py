@@ -351,16 +351,13 @@ def _compute_astropy_geometry(meta, meta_upper, kind):
 # geomagnetic driving that also modulates the 285 km group's brightness.
 # Both are fetched from GFZ Potsdam's authoritative archive
 #     https://kp.gfz.de/app/files/Kp_ap_Ap_SN_F107_since_1932.txt
-# (definitive + quicklook, back to 1932, updated daily) and cached under
-# solar_activity_cache/.  The raw file is re-downloaded if older than
-# SOLAR_ACTIVITY_MAX_AGE_DAYS or missing.
+# (definitive + quicklook, back to 1932, updated daily).  The file is stored
+# with the context tables (solar_activity_path) and downloaded only by the
+# context step.
 # ---------------------------------------------------------------------------
 SOLAR_ACTIVITY_FEATURES = {'f107', 'f107_81d', 'kp'}
 SOLAR_ACTIVITY_SOURCE_URL = 'https://kp.gfz.de/app/files/Kp_ap_Ap_SN_F107_since_1932.txt'
-SOLAR_ACTIVITY_CACHE_DIR = Path('solar_activity_cache')
-SOLAR_ACTIVITY_RAW_PATH = SOLAR_ACTIVITY_CACHE_DIR / 'Kp_ap_Ap_SN_F107_since_1932.txt'
-SOLAR_ACTIVITY_NPZ_PATH = SOLAR_ACTIVITY_CACHE_DIR / 'kp_f107.npz'
-SOLAR_ACTIVITY_MAX_AGE_DAYS = 7
+SOLAR_ACTIVITY_FILE = 'Kp_ap_Ap_SN_F107_since_1932.txt'
 
 _SOLAR_ACTIVITY_TABLE = None  # module-level cache of parsed arrays
 
@@ -433,33 +430,29 @@ def _f107_running_mean(mjd, f107, window_days=81.0):
     return out_s[inv]
 
 
-def load_solar_activity_table(
-    url=SOLAR_ACTIVITY_SOURCE_URL,
-    raw_path=SOLAR_ACTIVITY_RAW_PATH,
-    npz_path=SOLAR_ACTIVITY_NPZ_PATH,
-    max_age_days=SOLAR_ACTIVITY_MAX_AGE_DAYS,
-    force_refresh=False,
-    verbose=True,
-):
+def solar_activity_path():
+    """The stored GFZ archive: part of the context tables (``mlp_predictor.ionosphere.CONTEXT_TABLE_DIR``)."""
+    from . import ionosphere
+
+    return ionosphere.CONTEXT_TABLE_DIR / 'solar_activity' / SOLAR_ACTIVITY_FILE
+
+
+def load_solar_activity_table(url=SOLAR_ACTIVITY_SOURCE_URL, raw_path=None, force_refresh=False, verbose=True):
     """Return sorted numpy arrays for 3-hourly Kp and daily F10.7 (obs + 81-day mean).
 
-    Downloads the GFZ archive if the raw cache is missing or older than
-    `max_age_days` days.  Reuses a stale cache silently if the download fails.
+    Reads the stored GFZ archive (``solar_activity_path``).  Only ``force_refresh`` downloads it; the context step
+    (``mlp_predictor.iono_corpus.build_context``) does that, and every other step reads the stored file.  A failed
+    download keeps an existing file.
     """
     global _SOLAR_ACTIVITY_TABLE
     if _SOLAR_ACTIVITY_TABLE is not None and not force_refresh:
         return _SOLAR_ACTIVITY_TABLE
 
-    import time as _time_mod
-    need_download = force_refresh or (not raw_path.exists())
-    if not need_download:
-        age_days = (_time_mod.time() - raw_path.stat().st_mtime) / 86400.0
-        if age_days > float(max_age_days):
-            if verbose:
-                print(f'Solar-activity cache is {age_days:.1f} days old '
-                      f'(> {max_age_days} d); refreshing.')
-            need_download = True
-    if need_download:
+    raw_path = solar_activity_path() if raw_path is None else Path(raw_path)
+    if not force_refresh and not raw_path.exists():
+        raise RuntimeError(f'No solar activity archive at {raw_path}. It is part of the context tables: build them '
+                           '(context step) or set LVMSKY_IONO_TABLES to the directory that holds them.')
+    if force_refresh:
         try:
             _download_gfz_solar_activity(url, raw_path, verbose=verbose)
         except Exception as exc:
@@ -488,14 +481,12 @@ def load_solar_activity_table(
         'f107_obs': f107_obs,
         'f107_81d': f107_81d,
     }
-    npz_path.parent.mkdir(parents=True, exist_ok=True)
-    np.savez(npz_path, **table)
     _SOLAR_ACTIVITY_TABLE = table
     if verbose:
         print(f'Solar-activity table ready: '
               f'{kp_mjd_start.size} Kp windows '
               f'(MJD {kp_mjd_start.min():.1f} .. {kp_mjd_start.max():.1f}), '
-              f'{f107_mjd.size} daily F10.7 samples; cached to {npz_path}.')
+              f'{f107_mjd.size} daily F10.7 samples; read from {raw_path}.')
     return table
 
 
@@ -503,6 +494,9 @@ def _solar_activity_lookup(mjd_query, feature):
     """Evaluate one solar-activity feature at each observation MJD."""
     table = load_solar_activity_table()
     mjd_query = np.asarray(mjd_query, dtype=np.float64)
+    if np.any(mjd_query > table['f107_mjd'][-1]):
+        raise RuntimeError(f'The stored solar activity archive ends at MJD {table["f107_mjd"][-1]:.1f}, before MJD '
+                           f'{np.nanmax(mjd_query):.3f}. Refresh it with the context step.')
     if feature == 'kp':
         # nearest 3-hour window that starts at or before the observation
         idx = np.searchsorted(table['kp_mjd_start'], mjd_query, side='right') - 1

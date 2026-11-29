@@ -1,5 +1,7 @@
 """One convex LSF fit per spectrograph/channel, with frozen fiber populations."""
 from copy import deepcopy
+from pathlib import Path
+import json
 import time
 import clarabel
 import numpy as np
@@ -7,6 +9,7 @@ import scipy.sparse as sp
 from scipy.linalg import eigh, null_space
 from scipy.interpolate import BSpline
 from skysub.sky_decomp.lsf_spline2d import _offset_knots, mspline_basis, evaluate_lsf_density
+from skysub.sky_decomp.lsf_reference import BUNDLED_CALIBRATION, load_fiber_references
 
 FIT_CHANNELS = ('R', 'Z')
 
@@ -278,3 +281,13 @@ def evaluate_block(base, blocks, spectrograph, position):
     count = max(c.shape[0] for c in state.coefficients.values())
     state.tap_offsets = np.arange(-(count//2), count//2+1)
     return state
+
+
+def survey_references(provenance, fiberids, wave):
+    """Survey LSF states of physical fibers from the calibration that the preparation recorded."""
+    path = Path(provenance['calibration'])
+    if not path.exists():  # a preparation made on another machine
+        path = BUNDLED_CALIBRATION
+    if json.loads((path / 'manifest.json').read_text()) != provenance['calibration_manifest']:
+        raise ValueError(f'LSF calibration {path} is not the one of the preparation')
+    return load_fiber_references(fiberids, wave, path)

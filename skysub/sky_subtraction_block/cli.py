@@ -12,11 +12,23 @@ from typing import Annotated
 import typer
 
 from .options import DEFAULTS, HELP, validate_model
-from .resources import apply_affinity, check_runtime_dependencies, cpu_budget, limit_environment
+from .resources import THREAD_VARIABLES, apply_affinity, check_runtime_dependencies, cpu_budget, limit_environment
 
 limit_environment()
 
-ROOT_HELP = """Subtract sky from calibrated CFrame exposures with the sky-only block LSF method.
+ROOT_HELP = """Sky subtraction of LVM exposures: every stage, from the median stack to the sky-subtracted frame.
+
+Stages, in order; each reads the files of the stages before it (`python -m skysub COMMAND --help`):
+
+    medians     median Science, SkyNear and SkyFar spectra of a DRP version
+    decompose   sky components of the three medians
+    context     solar activity, ionosphere and thermosphere of each exposure
+    oi-model    Science [O I] 6300 model
+    train       sky-transfer network
+    single, batch   subtract the sky of CFrames with the trained files
+    check       which files of these stages exist, are out of date, or must be built
+
+`python -m skysub` and `python -m skysub.sky_subtraction_block.cli` are the same command.
 
 Examples:
 
@@ -121,6 +133,7 @@ ModelFile = Annotated[Path | None, typer.Option("--ml-model-file", "--ensemble",
 Gaia = Annotated[Path | None, typer.Option("--gaia-dir", help=HELP["gaia_dir"], rich_help_panel="Model and Gaia")]
 OIModel = Annotated[Path | None, typer.Option("--oi-model", exists=True, dir_okay=False, help=HELP["oi_model"],
                                              rich_help_panel="Model and Gaia")]
+NoOIModel = Annotated[bool, typer.Option("--no-oi-model", help=HELP["no_oi_model"], rich_help_panel="Model and Gaia")]
 NoBubbleQA = Annotated[bool, typer.Option("--no-bubble-qa", help=HELP["no_bubble_qa"],
                                           rich_help_panel="Model and Gaia")]
 Seed = Annotated[Path | None, typer.Option("--reuse-state", "--seed", help=HELP["seed"], rich_help_panel="Optional saved-state reuse")]
@@ -151,6 +164,15 @@ LogLevel = Annotated[Level, typer.Option("--log-level", case_sensitive=False, he
 
 def _model(values):
     model = {name: values[name] for name in ("ensemble", "gaia_dir", "oi_model", "jobs", *DEFAULTS)}
+    _skysub_on_path()
+    from mlp_predictor.check import default_models
+    try:  # files that are not given come from the standard locations
+        model["ensemble"], model["oi_model"] = default_models(model["ensemble"], model["oi_model"],
+                                                              not values["no_oi_model"])
+    except ValueError as error:
+        raise typer.BadParameter(str(error)) from error
+    typer.echo(f"ML model: {model['ensemble'] or 'none'}; "
+               f"[O I] 6300 model: {model['oi_model'] or 'not used'}", err=True)
     return model | {"bubble_qa": not values["no_bubble_qa"]}
 
 
@@ -179,7 +201,8 @@ def single(
         "One final FITS file, retaining the lvmSFrame-skyml-block- prefix. Default: beside INPUT, "
         "replace lvmCFrame- with lvmSFrame-skyml-block-; remove trailing .gz. Existing files are protected by default."),
         rich_help_panel="Input and final output")] = None,
-    ensemble: ModelFile = None, gaia_dir: Gaia = None, oi_model: OIModel = None, no_bubble_qa: NoBubbleQA = False,
+    ensemble: ModelFile = None, gaia_dir: Gaia = None, oi_model: OIModel = None, no_oi_model: NoOIModel = False,
+    no_bubble_qa: NoBubbleQA = False,
     seed: Seed = None,
     on_existing: Annotated[Existing, typer.Option(help=(
         "error: destination conflict; skip: verify/reuse a matching product; "
@@ -288,7 +311,7 @@ def batch(
         rich_help_panel="Final output")] = Existing.error,
     missing_input: Annotated[Missing, typer.Option(help="error: stop planning; skip: record unavailable local CFrame and continue.",
                          rich_help_panel="Catalogue selection")] = Missing.error,
-    ensemble: ModelFile = None, gaia_dir: Gaia = None, oi_model: OIModel = None,
+    ensemble: ModelFile = None, gaia_dir: Gaia = None, oi_model: OIModel = None, no_oi_model: NoOIModel = False,
     no_bubble_qa: NoBubbleQA = False,
     reuse_state_dir: Annotated[Path | None, typer.Option(help=(
         "Advanced: existing snapshots from earlier --keep-preparation runs. Preserve-tree mode expects "
@@ -374,25 +397,141 @@ OI_MODEL_HELP = """Build the Science [O I] 6300 model for a decomposed median st
 
 One step of the standard workflow, after the medians and their decomposition and before `single` / `batch`:
 
-    python -m skysub.sky_subtraction_block.cli oi-model \\
+    python -m skysub oi-model \\
         --decomp-root /data/sky_decomposition_1.3.2_knox \\
         --stem lvmsframe_median_stack_1.3.2_knox_gaia1over100 --out /models/oi6300
 
-It builds what is missing of the ionospheric context of the stack (IONEX map table, GNSS ROTI table, thermosphere
-table, corpus; downloads included), selects the training exposures, validates on held-out nights and saves
+It reads the context tables of the stack (built by `context`; it stops when they are missing), selects the
+training exposures, validates on held-out nights and saves
 `<name>.pkl`, `<name>.json` and `<name>_cv.csv`. Pass the `.pkl` to `single` / `batch` with `--oi-model`.
 Everything after `oi-model` goes to `python -m mlp_predictor.oi6300_build`; add `--help` for its options.
 """
 
 
-@app.command("oi-model", help=OI_MODEL_HELP, add_help_option=False,
-             context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
-def oi_model_build(ctx: typer.Context):
-    import importlib
+CONTEXT_HELP = """Build the atmospheric context of a decomposed median stack (new observations, new DRP version).
+
+The step after `decompose` and before `oi-model` and `train`:
+
+    python -m skysub context \\
+        --decomp-root /data/sky_decomposition_1.3.2_knox \\
+        --stem lvmsframe_median_stack_1.3.2_knox_gaia1over100
+
+The context is the state of the upper atmosphere at the time and the line of sight of every exposure of the
+stack, for each of the three telescopes. It is stored in the table directory (`LVMSKY_IONO_TABLES`):
+
+- solar and geomagnetic activity: F10.7 and Kp (GFZ archive);
+- ionosphere: vertical electron content, its gradients and rate of change from IONEX maps, magnetic geometry;
+- irregularities: GNSS ROTI near the line of sight, plasma-bubble probability;
+- thermosphere: F-layer height and density (IRI), O2, O, N2 and temperature (NRLMSIS), winds (HWM14), model
+  [O I] 6300 and O I 7774 emission;
+- corpus: all of the above joined with the line coefficients of the decomposition, one row per exposure.
+
+Tables that exist are kept; `--force` rebuilds all. This is the only step that downloads (into
+`LVMSKY_IONEX_DIR`) and the only one that needs the thermosphere models (HWM14: `python -m
+mlp_predictor.thermosphere build-hwm` from `skysub/`, once per machine). `oi-model`, `train` and `single` / `batch`
+read the tables. The Moon, Sun and pointing geometry is not part of this step: it comes from the exposure headers.
+Everything after `context` goes to `python -m mlp_predictor.iono_corpus`; add `--help` for its options.
+"""
+
+MEDIANS_HELP = """Build the median stack of Science, SkyNear and SkyFar spectra from the SFrames of a DRP version.
+
+The first step. Its own commands, in this order (`--work-dir` comes before the command name):
+
+    python -m skysub medians --work-dir WORK scan --sframes-root /data/redux/1.3.2
+    python -m skysub medians --work-dir WORK fetch-gaia
+    python -m skysub medians --work-dir WORK build-medians --output /data/STEM.fits
+
+Everything after `medians` goes to `python -m skysub.medians_computation.src.lvm_medians`; `medians --help` and
+`medians --work-dir WORK scan --help` give the options.
+"""
+
+DECOMPOSE_HELP = """Decompose the Science, SkyNear and SkyFar medians of a stack into sky components.
+
+The step after `medians`; its files are read by `context`, `oi-model` and `train`:
+
+    python -m skysub decompose /data/STEM.fits --n-workers 20 --output-dir /data/sky_decomposition
+
+Everything after `decompose` goes to `python -m skysub.decompose_parallel`; add `--help` for its options.
+"""
+
+TRAIN_HELP = """Train the sky-transfer ensemble on a decomposed median stack (new DRP version, new corpus).
+
+The step after `context`; its file is the `--ml-model-file` of `single` / `batch`:
+
+    python -m skysub train \\
+        --decomp-root /data/sky_decomposition_1.3.2_knox \\
+        --stem lvmsframe_median_stack_1.3.2_knox_gaia1over100 \\
+        --output skysub/models/mlp_ensemble_1.3.2_knox_iono_line_heads.pt
+
+It reads the decomposition and the ionospheric context tables (`LVMSKY_IONO_TABLES`) and downloads nothing; a
+training row that is not in the tables stops the run. Needs `LVMCORE_DIR`. The network is the deployed model with
+three line heads that read the ionospheric context (10 seeds, 400 epochs).
+Everything after `train` goes to `python -m mlp_predictor.train`; add `--help` for its options.
+"""
+_FORWARD = {"add_help_option": False, "context_settings": {"allow_extra_args": True, "ignore_unknown_options": True}}
+
+
+def _skysub_on_path():
     skysub = str(Path(__file__).resolve().parents[1])
     if skysub not in sys.path:
         sys.path.insert(0, skysub)  # mlp_predictor is a top-level package, as in sky_subtraction.ml
-    importlib.import_module("mlp_predictor.oi6300_build").main(ctx.args)
+
+
+def _forward(module, ctx):
+    import importlib
+    sys.argv[0] = f"python -m skysub {ctx.info_name}"  # shown in the usage line
+    _skysub_on_path()
+    importlib.import_module(module).main(ctx.args)
+
+
+@app.command("medians", help=MEDIANS_HELP, **_FORWARD)
+def medians(ctx: typer.Context):
+    from skysub.medians_computation.src.lvm_medians.cli import app as medians_app
+    medians_app(args=ctx.args, prog_name="python -m skysub medians")
+
+
+@app.command("decompose", help=DECOMPOSE_HELP, **_FORWARD)
+def decompose(ctx: typer.Context):
+    from skysub import decompose_parallel
+    sys.argv = ["python -m skysub decompose", *ctx.args]  # its parser reads sys.argv
+    decompose_parallel.main()
+
+
+@app.command("context", help=CONTEXT_HELP, **_FORWARD)
+def context_build(ctx: typer.Context):
+    _forward("mlp_predictor.iono_corpus", ctx)
+
+
+@app.command("oi-model", help=OI_MODEL_HELP, **_FORWARD)
+def oi_model_build(ctx: typer.Context):
+    _forward("mlp_predictor.oi6300_build", ctx)
+
+
+CHECK_HELP = """Check the files of every stage for one median stack: what exists, what is out of date, what to run.
+
+    python -m skysub check \\
+        --decomp-root /data/sky_decomposition_1.3.2_knox \\
+        --stem lvmsframe_median_stack_1.3.2_knox_gaia1over100
+
+It builds, downloads and changes nothing. For each stage it prints `ok`, `MISSING` (with the command that builds
+the file) or `STALE` (the file was built from other files than the present ones of the stage before it), and
+what the `context` build would download. The ensemble and the [O I] 6300 model are looked for in the model
+directory `LVMSKY_MODELS` (default `skysub/models`; the [O I] model also in `skysub/oi6300_models`) unless given
+with `--ml-model-file` and `--oi-model`. The exit code is 1 when a stage is missing or stale.
+Everything after `check` goes to `python -m mlp_predictor.check`.
+"""
+
+
+@app.command("check", help=CHECK_HELP, **_FORWARD)
+def check_files(ctx: typer.Context):
+    _forward("mlp_predictor.check", ctx)
+
+
+@app.command("train", help=TRAIN_HELP, **_FORWARD)
+def train_ensemble(ctx: typer.Context):
+    for name in THREAD_VARIABLES:  # the one-thread limit of the subtraction commands does not apply to training
+        os.environ.pop(name, None)
+    _forward("mlp_predictor.train", ctx)
 
 
 def main():

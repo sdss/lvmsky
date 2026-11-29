@@ -2,7 +2,7 @@
 import numpy as np
 from skysub.sky_subtraction.reconstruction import SkyMLReconstructor
 from skysub.sky_subtraction.pipeline import render,FACTOR
-from .lsf import evaluate_block
+from .lsf import evaluate_block,survey_references
 
 
 def load_lsf_blocks(hdus):
@@ -25,7 +25,10 @@ class SkyBlockReconstructor(SkyMLReconstructor):
         self.blocks=load_lsf_blocks(self.h)
 
     def global_state(self,fiberid):
-        """R/Z block surfaces at this physical fiber; B is the Science fiber's survey LSF or the Sky telescope median."""
+        """R/Z block surfaces at this physical fiber; B is the survey LSF of the fiber.
+
+        A Sky fiber of a product written before ``block_settings.sky_fiber_blue_lsf`` has its telescope's median B LSF.
+        """
         data=self.h['SLITMAP'].data
         row=np.flatnonzero(data['fiberid']==fiberid)
         if len(row)!=1:raise ValueError('Unknown physical fiber ID')
@@ -35,10 +38,12 @@ class SkyBlockReconstructor(SkyMLReconstructor):
             label=str(data['telescope'][row]).strip()
             if label not in self.labels or label=='Sci':raise ValueError('Fiber has no stored B LSF')
             base=self.state('MED_',self.labels.index(label))
+            if 'sky_fiber_blue_lsf' in self.provenance.get('block_settings',{}):
+                base=survey_references(self.provenance,[fiberid],self.wave)[int(fiberid)]
         return evaluate_block(base,self.blocks,data['spectrographid'][row],fiberid)
 
     def arm_state(self,fiberid,label):
-        """R/Z block surfaces at this Sky fiber; B is its telescope's median LSF."""
+        """The LSF used for this Sky fiber's SKY row (see ``global_state``)."""
         return self.global_state(fiberid)
 
     def sky_fiber(self,fiberid):

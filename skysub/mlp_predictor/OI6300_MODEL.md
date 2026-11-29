@@ -16,7 +16,7 @@ model's value as an input yet.
 | `mlp_predictor/oi6300.py` | the model class: inputs, fit, guard, predict, save/load |
 | `mlp_predictor/sky_field.py` | night field of the sky telescopes: kernel fit and field inputs |
 | `mlp_predictor/oi6300_build.py` | the build: table, row selection, validation, final fit, saved files |
-| `mlp_predictor/iono_corpus.py` | ionospheric context: the tables and the corpus of a stack (`build_context`), the same columns for one exposure (`exposure_columns`) |
+| `mlp_predictor/iono_corpus.py` | ionospheric context: the tables and the corpus of a stack (`build_context`), the same columns for one exposure (`exposure_columns`: read from a stored corpus, computed otherwise) |
 | `mlp_predictor/oi6300_exposure.py` | the model applied to single exposures (SkyML) |
 | `sky_decomp/tests/test_oi6300.py` | 12 tests of the three modules on a synthetic corpus |
 | `oi6300_models/<name>.json` | provenance and test-night accuracy of a saved model (tracked) |
@@ -313,9 +313,8 @@ validation. The models with the night field improved slightly (0.0056 to 0.0055 
 
 ## 5. Rebuild
 
-One command after the decomposition of the median stack. Run from `skysub/` with the project environment
-(`lvmsky/.venv`; needs scikit-learn, extra `oi6300`, and for the context the extra `thermosphere` with HWM14
-built by `python -m mlp_predictor.thermosphere build-hwm`). The model is used from a checkout of the repository; the
+One command after the context of the decomposed median stack is built. Run from `skysub/` with the project
+environment (`lvmsky/.venv`; needs scikit-learn, extra `oi6300`). The model is used from a checkout of the repository; the
 wheel of the package does not include `mlp_predictor`.
 
 ```bash
@@ -323,17 +322,27 @@ python -m mlp_predictor.oi6300_build --decomp-root ROOT --stem STEM --out oi6300
 ```
 
 The same command is the `oi-model` step of the SkyML block command line
-(`python -m skysub.sky_subtraction_block.cli oi-model --decomp-root ROOT --stem STEM --out DIR`, from the repository
-root). It does, in this order:
+(`python -m skysub oi-model --decomp-root ROOT --stem STEM --out DIR`, from the repository
+root). It reads the context and never builds it: without the corpus of the stack it stops and names the
+`context` step. The sequence is:
 
-1. **Ionospheric context of the stack** (`iono_corpus.build_context`). Each file is built only if it is missing;
-   a file that is rebuilt forces the ones after it; `--rebuild-context` rebuilds all four.
+1. **Ionospheric context of the stack**: the separate `context` step (`python -m skysub context`, function
+   `iono_corpus.build_context`; needs the extra `thermosphere` with HWM14 built by `python -m
+   mlp_predictor.thermosphere build-hwm`). Each file is built only if it is missing; a file that is rebuilt forces
+   the ones after it; `--force` rebuilds all four. No later step downloads anything. The model needs it because
+   the ionosphere and thermosphere columns of the corpus are inputs of every variant, and the night field is built
+   from the corpus rows.
 
-   | File under `sky_decomp/data/ionosphere/` | Built from | Downloads |
+   The tables are in `sky_decomp/data/ionosphere/`, or in the directory named by the environment variable
+   `LVMSKY_IONO_TABLES`; the downloads are in `ionosphere_cache/`, or in `LVMSKY_IONEX_DIR`. Neither is in git:
+   copy them to another machine and set the two variables.
+
+   | File in the table directory | Built from | Downloads |
    |---|---|---|
    | `iono_ctx_STEM.npz` | pointings and times of the stack META | IONEX maps of every night |
    | `roti/roti_ctx_STEM.npz` | the pierce points of the table above | GNSS station-days of every night |
    | `thermosphere/thermo_ctx_STEM.npz` | pierce points, VTEC, solar activity (IRI, NRLMSIS, HWM14) | none |
+   | `solar_activity/Kp_ap_Ap_SN_F107_since_1932.txt` | GFZ archive of F10.7 and Kp, shared by all stacks | the archive, whenever a table is built |
    | `corpus/iono_corpus_STEM.npz` | the three tables and the line coefficients of the decomposition | none |
 
 2. **Table, row selection, validation by nights, final fit** (steps 1 to 7 of section 2).
@@ -345,7 +354,7 @@ command, then SkyML with `--oi-model`. Afterwards read `<name>.json`: the row co
 scores, and `field_hyper.fit` (converged or not).
 
 A new decomposition under an old stem leaves an old corpus behind; the build then stops with "rebuild the corpus".
-Run it again with `--rebuild-context`.
+Run the `context` step with `--force`, then this command again.
 
 | Option | Effect |
 |---|---|
@@ -354,8 +363,7 @@ Run it again with `--rebuild-context`.
 | `--members N` | ensemble size (default 5; 1 = a single model) |
 | `--guard S` | guard threshold in sigma (default 3) |
 | `--no-cv` | skip the validation (no scores, and no value for training the sky-transfer ensemble) |
-| `--rebuild-context`, `--workers N` | rebuild the context files; parallel downloads of station-days (default 4) |
-| `--corpus FILE`, `--name NAME` | use this corpus file and build no context; another output name |
+| `--corpus FILE`, `--name NAME` | use this corpus file instead of the one of the table directory; another output name |
 
 Time on 18 cores with 3 threads per build, several builds at once: about 1 minute without Science lines and field, 12 minutes with the field alone (six kernel fits), 9-14 minutes with Science lines, 22-27 minutes with Science lines and the field. The context of a new stack adds the downloads and the three tables; this was not timed as a whole, because on the knox stack the tables existed. For scale: the context of 360 exposures, computed from the caches, took 154 s, and the corpus alone takes 1 minute and reproduces the stored one column by column.
 
@@ -377,7 +385,9 @@ sky-transfer ensemble (`sky_subtraction.pipeline.oi6300_prediction`, `mlp_predic
 
 1. The input table of the exposure is built from its own data: the line coefficients of the Science, SkyNear and
    SkyFar medians, the observing context, and the ionospheric context of the three pierce points
-   (`iono_corpus.exposure_columns`: the same functions as the corpus tables; IONEX maps and GNSS station-days are
+   (`iono_corpus.exposure_columns`). An exposure of a stored corpus (same time, same pointings) is read from
+   the corpus file in the table directory, so it needs no downloads and no thermosphere model. Any other
+   exposure is computed with the functions of the corpus tables (IONEX maps and GNSS station-days are
    downloaded if they are not cached).
 2. The night field cannot be computed from one exposure. It is read by exposure number from the table stored in
    the model (`OI6300Model.corpus`: the field of every corpus exposure).
@@ -393,8 +403,11 @@ built); or the model uses the night field and the exposure is not in its corpus.
 use a model built with `--no-sky-field`. The product records which case applied (`OI63SRC`, `OI63R`,
 `SKYML_META.oi6300`; `sky_subtraction/FITS_STRUCTURE.md`).
 
-Check on the knox corpus: for 360 exposures the table built this way gives the prediction of the build table within
-0.0001 dex for 95% of them (largest difference 0.0015 dex; the corpus tables store 32-bit values).
+Check on the knox corpus: computed context differs from the stored one by up to 1-2% in the thermosphere columns
+(300 exposures), and for 360 exposures it gave the prediction of the build table within 0.0001 dex for 95% of them
+(largest difference 0.0015 dex). Reading the stored row removes this difference for corpus exposures. Exposure
+47284 through the block with an empty download directory: model applied, coefficient 145.3514 against 145.3509
+with the computed context.
 
 ### As an input of the sky-transfer ensemble
 
