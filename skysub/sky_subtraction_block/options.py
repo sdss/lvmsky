@@ -34,6 +34,11 @@ HELP = {
         "public GNSS station-days that are not cached, and each unreachable request waits for its timeout. "
         "Use it offline or for bulk runs without the cache. Ignored when saved state is reused."
     ),
+    "ionex_dir": (
+        "Directory of the downloads: GNSS station-days of the plasma-bubble QA (roti/), IONEX maps and the "
+        "HWM14 build, the last two used only for an exposure that is in no stored corpus. Downloaded files "
+        "are kept and reused. Default: LVMSKY_IONEX_DIR, else skysub/ionosphere_cache. Never changes the sky."
+    ),
     "gaia_dir": (
         "Direct parent of lvmGAIA-fibers-00011017.fits (eight-digit exposure), "
         "e.g. /cache/gaia/fibers, not /cache/gaia. Requires PRIMARY.EXPNUM and a FIBERS "

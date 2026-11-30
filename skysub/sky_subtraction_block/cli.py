@@ -136,6 +136,8 @@ OIModel = Annotated[Path | None, typer.Option("--oi-model", exists=True, dir_oka
 NoOIModel = Annotated[bool, typer.Option("--no-oi-model", help=HELP["no_oi_model"], rich_help_panel="Model and Gaia")]
 NoBubbleQA = Annotated[bool, typer.Option("--no-bubble-qa", help=HELP["no_bubble_qa"],
                                           rich_help_panel="Model and Gaia")]
+IonexDir = Annotated[Path | None, typer.Option("--ionex-dir", file_okay=False, help=HELP["ionex_dir"],
+                                                 rich_help_panel="Model and Gaia")]
 Seed = Annotated[Path | None, typer.Option("--reuse-state", "--seed", help=HELP["seed"], rich_help_panel="Optional saved-state reuse")]
 Keep = Annotated[bool, typer.Option("--keep-preparation", help=HELP["keep_preparation"], rich_help_panel="Optional saved-state reuse")]
 Jobs = Annotated[int, typer.Option("--nproc", "--jobs", min=1, help=HELP["jobs"], rich_help_panel="CPU budget")]
@@ -176,6 +178,11 @@ def _model(values):
     return model | {"bubble_qa": not values["no_bubble_qa"]}
 
 
+def _ionex_dir(path):
+    if path is not None:  # read by mlp_predictor.ionosphere at import; worker processes inherit it
+        os.environ["LVMSKY_IONEX_DIR"] = str(path.expanduser().resolve())
+
+
 def _logging(level):
     logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(message)s")
 
@@ -202,7 +209,7 @@ def single(
         "replace lvmCFrame- with lvmSFrame-skyml-block-; remove trailing .gz. Existing files are protected by default."),
         rich_help_panel="Input and final output")] = None,
     ensemble: ModelFile = None, gaia_dir: Gaia = None, oi_model: OIModel = None, no_oi_model: NoOIModel = False,
-    no_bubble_qa: NoBubbleQA = False,
+    no_bubble_qa: NoBubbleQA = False, ionex_dir: IonexDir = None,
     seed: Seed = None,
     on_existing: Annotated[Existing, typer.Option(help=(
         "error: destination conflict; skip: verify/reuse a matching product; "
@@ -217,6 +224,7 @@ def single(
     centered: Centered = False, keep_preparation: Keep = False, fit_sky_fibers: FitSky = False,
     log_level: LogLevel = Level.info,
 ):
+    _ionex_dir(ionex_dir)
     model = _model(locals())
     _logging(log_level.value)
     try:
@@ -312,7 +320,7 @@ def batch(
     missing_input: Annotated[Missing, typer.Option(help="error: stop planning; skip: record unavailable local CFrame and continue.",
                          rich_help_panel="Catalogue selection")] = Missing.error,
     ensemble: ModelFile = None, gaia_dir: Gaia = None, oi_model: OIModel = None, no_oi_model: NoOIModel = False,
-    no_bubble_qa: NoBubbleQA = False,
+    no_bubble_qa: NoBubbleQA = False, ionex_dir: IonexDir = None,
     reuse_state_dir: Annotated[Path | None, typer.Option(help=(
         "Advanced: existing snapshots from earlier --keep-preparation runs. Preserve-tree mode expects "
         "DIR/TILEGROUP/TILE/MJD/lvmSFrame-skyml-preparation-00011017.fits; flat mode "
@@ -339,6 +347,7 @@ def batch(
     no_progress: Annotated[bool, typer.Option("--no-progress", help="Hide terminal progress; keep logs/status. Noninteractive output is plain.",
                          rich_help_panel="Run control and logging")] = False,
 ):
+    _ionex_dir(ionex_dir)
     model = _model(locals())
     _logging(log_level.value)
     if sas_base_dir is not None:

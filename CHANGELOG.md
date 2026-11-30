@@ -4,6 +4,12 @@
 
 ### Added
 
+- `--ionex-dir DIR` of `single` and `batch` (2026-11-30): the directory of the downloads (GNSS station-days
+  of the plasma-bubble QA; IONEX maps and the HWM14 build for an exposure that is in no stored corpus) can be
+  given on the command line instead of the environment variable `LVMSKY_IONEX_DIR`, so that a command states
+  every path of a run. Without the option the variable and its default are used as before. The option does
+  not change the sky and is not part of the product fingerprint.
+
 - Block command `train`: the sky-transfer ensemble is trained from the command line (2026-11-29). New module
   `mlp_predictor.train` with the steps of the notebook of `experiments_skyml_oi_context_v1`, variant C (deployed
   network, ionospheric context as an input, three line heads with direct inputs): load and filter the rows, add

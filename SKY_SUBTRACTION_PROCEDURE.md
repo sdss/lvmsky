@@ -199,7 +199,8 @@ export LVMSKY_IONEX_DIR=/path/to/ionosphere_cache
 Only the tables are needed to build the [O I] model, to train the network and to subtract the sky of exposures
 that are in the stack: copy the table directory to the machine and set `LVMSKY_IONO_TABLES`. The download
 directory is needed by the `context` step, by an exposure that is in no stored corpus (its context is then
-computed), and by the plasma-bubble QA flag (`--no-bubble-qa` skips it). The saved model (`<name>.pkl`) and the
+computed), and by the plasma-bubble QA flag (`--no-bubble-qa` skips it). `single` and `batch` also take it as
+`--ionex-dir DIR`, so that the command line states every path of a run. The saved model (`<name>.pkl`) and the
 ensemble (`.pt`) are plain files passed by path.
 
 ## 6. Train the sky-transfer network

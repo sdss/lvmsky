@@ -70,7 +70,9 @@ fingerprint only when the option is given, so existing products stay reusable wi
 Every run also computes the plasma-bubble QA flag (`BUBBLE`), which downloads the public GNSS station-days it does
 not have. `--no-bubble-qa` of `single`, `batch` and the legacy entry point skips it (the product then has
 `BUBBLE = -1`); use it offline, where each unreachable request would wait for its timeout. The sky is the same
-either way. The switch enters the fingerprint only when given.
+either way. The switch enters the fingerprint only when given. `--ionex-dir DIR` of `single` and `batch` names
+the directory of these downloads (default `LVMSKY_IONEX_DIR`, else `skysub/ionosphere_cache`); it is not part of
+the fingerprint.
 
 `--cpus C` sets the total logical-CPU budget. `--nproc N` sets workers per
 exposure (default: 1 in batch, 8 in single/legacy). Batch automatically runs up to

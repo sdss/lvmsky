@@ -324,6 +324,18 @@ def test_dry_run_uses_new_and_compatible_model_flags(cframe, model, tmp_path, mo
     assert not destination.exists()
 
 
+def test_ionex_directory_option_sets_the_directory_of_the_run(cframe, model, tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "apply_affinity", lambda _: None)
+    monkeypatch.setenv("LVMSKY_IONEX_DIR", "/from/the/environment")
+    arguments = ["batch", str(cframe()), *model_arguments(model), "--output-dir", str(tmp_path / "out"),
+                 "--cpus", "1", "--dry-run"]
+    assert RUNNER.invoke(cli.app, arguments).exit_code == 0
+    assert cli.os.environ["LVMSKY_IONEX_DIR"] == "/from/the/environment"  # not given: the environment stays
+    result = RUNNER.invoke(cli.app, [*arguments, "--ionex-dir", str(tmp_path / "downloads")])
+    assert result.exit_code == 0, result.output
+    assert cli.os.environ["LVMSKY_IONEX_DIR"] == str((tmp_path / "downloads").resolve())
+
+
 @pytest.mark.parametrize("options", [dict(offset_count=6), dict(offset_roughness=float("nan")), dict(reference_prior=-1)])
 def test_scientific_settings_validated_early(cframe, model, tmp_path, options):
     model.update(options)
