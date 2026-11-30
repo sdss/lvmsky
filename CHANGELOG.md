@@ -46,6 +46,12 @@
 
 ### Changed
 
+- No Gaia archive status page in the output (2026-11-30). `lvmdrp` imports `astroquery.gaia`, whose module-level
+  client downloads the status page of the ESA Gaia archive and prints it; while the archive is closed for DR4
+  this is a 200 kB HTML page per process. `skysub/sky_decomp/__init__.py` now loads that module first with the
+  request refused and its output dropped, so no command contacts the ESA archive at import. The Gaia fiber
+  queries of the pipeline (ARI TAP) do not use this client and are unchanged.
+
 - Block method: a Sky fiber is rendered with its own survey B LSF (2026-11-30).
   The SKY row of a usable SkyE / SkyW fiber is the telescope median decomposition rendered with the block R/Z
   surface at the fiber and, now, the survey B LSF of that fiber from the bundled calibration, as for a Science
