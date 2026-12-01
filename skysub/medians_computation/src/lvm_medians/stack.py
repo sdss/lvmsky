@@ -7,11 +7,13 @@ import math
 import os
 import re
 import shutil
+import sys
 import tempfile
 import warnings
 from collections.abc import Callable, Iterator
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from datetime import UTC, datetime
+from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +23,7 @@ from astropy.io import fits
 from astropy.stats import sigma_clipped_stats
 from astropy.table import Column, Table, vstack
 
-from .metadata import median_meta
+from .metadata import _float, median_meta
 
 TELESCOPES = ("Sci", "SkyE", "SkyW")
 OUTPUT_ARRAYS = (
@@ -182,6 +184,72 @@ def _flux_scale(primary: fits.Header, image: fits.ImageHDU) -> float:
         ) from exc
 
 
+# --- DRP BUG WORKAROUND: sky fiber rows extinction-corrected with the Science airmass -------------
+# lvmdrp ``fluxCalMethod.apply_fluxcal`` multiplies every FLUX/SKY fiber row, SkyE/SkyW included, by
+# ``10**(0.4 k X_sci)``; only the separate SKY_EAST/SKY_WEST model extensions use SKYEAM/SKYWAM.
+# Verified 2026-12-01 in the lvmdrp source of every tag 1.0.0-1.3.2 and of main at bedf1a62
+# (2026-11-24); on lvmCFrame-00015361 (1.3.2) FLUX/SKY_EAST on the SkyE rows fits
+# Delta X = 0.113 (header 0.116). 'knox' is the Utah 1.3.x reprocessing; its corpus shows the same
+# Science-airmass signature in [O I] 5577 (skysub/experiments_oi_line_ratio_height_v2).
+# A DRPVER listed in neither set is corrected as a buggy one (main still has the bug) and the build
+# prints an unsilenceable warning, writes SKYEXTW to the stack header and returns the versions:
+# check apply_fluxcal of that version and add it here. When lvmdrp fixes the bug, list the fixed
+# version in DRP_SKY_AIRMASS_FIXED so that its rows are used as they are.
+DRP_SKY_AIRMASS_BUG = frozenset(
+    {"1.0.0", "1.0.1", "1.0.2", "1.0.3", "1.1.0", "1.1.1", "1.2.0", "1.2.1", "1.3.0", "1.3.1",
+     "1.3.2", "knox"}
+)
+DRP_SKY_AIRMASS_FIXED: frozenset[str] = frozenset()
+
+
+def sky_extinction_factors(
+    header: fits.Header, wave: np.ndarray, telescopes: np.ndarray
+) -> np.ndarray:
+    """Per-row factor that moves SkyE/SkyW rows to their own-airmass extinction correction.
+
+    For a DRPVER in ``DRP_SKY_AIRMASS_BUG`` a sky row is multiplied by
+    ``10**(0.4 k (X_own - X_sci))``: it then carries ``10**(0.4 k X_own)``, the correction of its
+    own line of sight. ``k`` is the DRP curve (lvmcore ``etc/lco_extinction.txt``, bundled copy),
+    interpolated as in the DRP. Science rows get 1. For a DRPVER in ``DRP_SKY_AIRMASS_FIXED`` all
+    factors are 1; an unlisted DRPVER is treated as buggy (see ``unverified_drpver``). The DRP
+    telluric division is left unchanged.
+    """
+    drpver = str(header.get("DRPVER", "")).strip()
+    if drpver in DRP_SKY_AIRMASS_FIXED:
+        return np.ones((len(telescopes), np.size(wave)), dtype=np.float32)
+    airmass = {
+        "Sci": _float(header, "SCIAM", "TESCIAM"),
+        "SkyE": _float(header, "SKYEAM", "TESKYEAM"),
+        "SkyW": _float(header, "SKYWAM", "TESKYWAM"),
+    }
+    if not all(np.isfinite(value) and value >= 1.0 for value in airmass.values()):
+        raise SkipExposure(f"invalid telescope airmass {airmass}")
+    curve = np.loadtxt(str(files(__package__).joinpath("data/lco_extinction.txt")))
+    k = np.interp(np.asarray(wave, dtype=float), curve[:, 0], curve[:, 1])
+    factors = np.ones((len(telescopes), k.size), dtype=np.float32)
+    for telescope in ("SkyE", "SkyW"):
+        factors[telescopes == telescope] = 10 ** (0.4 * k * (airmass[telescope] - airmass["Sci"]))
+    return factors
+
+
+def unverified_drpver(results: list[dict[str, Any] | None]) -> list[str]:
+    """DRPVER values of the used inputs that are in neither DRP sky-airmass set; warn loudly."""
+    versions = sorted(
+        {r["drpver"] for r in results if r and r["status"] == "OK"}
+        - DRP_SKY_AIRMASS_BUG
+        - DRP_SKY_AIRMASS_FIXED
+    )
+    if versions:
+        message = (
+            f"WARNING: DRPVER {versions} not verified for the DRP sky-row airmass bug; SkyE/SkyW rows "
+            "were corrected as for a buggy version. Check lvmdrp apply_fluxcal of these versions and "
+            "list them in lvm_medians.stack DRP_SKY_AIRMASS_BUG or DRP_SKY_AIRMASS_FIXED."
+        )
+        print(message, file=sys.stderr, flush=True)
+        logging.getLogger("lvm_medians").warning(message)
+    return versions
+
+
 def _validate_wave(wave: np.ndarray) -> None:
     if REFERENCE_WAVE is None:
         raise RuntimeError("worker wavelength grid is not initialized")
@@ -319,7 +387,7 @@ def _median_worker(
                 raise ValueError("SLITMAP row count differs from spectral arrays")
             telescopes = _strings(slitmap["telescope"])
             good = np.asarray(slitmap["fibstatus"]) == 0
-            combined = flux + sky
+            combined = (flux + sky) * sky_extinction_factors(header, REFERENCE_WAVE, telescopes)
             gaia_selection = gaia_sigma is not None or gaia_ratio_threshold is not None
             gaia_clean = np.ones(len(slitmap), dtype=bool)
             expnum = _expnum(path, header)
@@ -406,6 +474,7 @@ def _median_worker(
             return {
                 "slot": slot,
                 "status": "OK",
+                "drpver": str(header.get("DRPVER", "")).strip(),
                 "arrays": arrays,
                 "fiber_role": roles,
                 "meta": meta,
@@ -448,8 +517,10 @@ def _faint_worker(
             slitmap = Table.read(hdul, hdu="SLITMAP")
             if len(slitmap) != flux.shape[0]:
                 raise ValueError("SLITMAP row count differs from spectral arrays")
-            combined = flux + sky
             telescopes = _strings(slitmap["telescope"])
+            factors = sky_extinction_factors(header, REFERENCE_WAVE, telescopes)
+            combined = (flux + sky) * factors
+            ivar, sky_ivar = ivar / factors**2, sky_ivar / factors**2
             good = np.asarray(slitmap["fibstatus"]) == 0
             selected: list[np.ndarray] = []
             brightnesses: list[np.ndarray] = []
@@ -488,6 +559,7 @@ def _faint_worker(
             return {
                 "slot": slot,
                 "status": "OK",
+                "drpver": str(header.get("DRPVER", "")).strip(),
                 "flux": np.asarray(combined[indices], dtype=np.float32),
                 "ivar": _combined_ivar(ivar[indices], sky_ivar[indices]),
                 "meta": meta,
@@ -723,6 +795,10 @@ def build_stack(
         header["COMPLETE"] = counts["error"] == 0
         header["INLIST"] = str(manifest.resolve())
         header["REFWAVE"] = str(reference)
+        header["SKYEXT"] = ("OWN", "SkyE/SkyW rows: extinction at own airmass")
+        unverified = unverified_drpver(results)
+        if unverified:
+            header["SKYEXTW"] = (",".join(unverified), "DRPVER not verified for sky airmass bug")
         hdus: list[Any] = [fits.PrimaryHDU(header=header)]
         wave_hdu = fits.ImageHDU(data=wave, name="WAVE")
         wave_hdu.header["BUNIT"] = "Angstrom"
@@ -778,4 +854,9 @@ def build_stack(
         if not keep_temp:
             shutil.rmtree(temporary, ignore_errors=True)
 
-    return {**counts, "output": str(output), "complete": counts["error"] == 0}
+    return {
+        **counts,
+        "output": str(output),
+        "complete": counts["error"] == 0,
+        "unverified_drpver": unverified,
+    }

@@ -324,19 +324,28 @@ def build_context_table(meta_fits, out):
     # enter training; they are left out, so the augment would recompute (and fail loudly) if one ever appeared.
     ok = np.all([np.asarray(geo[r]['alt'], np.float64) >= MIN_TABLE_ALT_DEG for r in ROLES], axis=0)
     mjd = mjd[ok]
-    alt = np.concatenate([np.asarray(geo[r]['alt'], np.float64)[ok] for r in ROLES])
-    az = np.concatenate([(np.degrees(np.arctan2(geo[r]['az_sin'], geo[r]['az_cos'])) % 360.0)[ok] for r in ROLES])
-    feats, source = telescope_features(np.tile(mjd, len(ROLES)), alt, az)
+    alt = {r: np.asarray(geo[r]['alt'], np.float64)[ok] for r in ROLES}
+    az = {r: (np.degrees(np.arctan2(geo[r]['az_sin'], geo[r]['az_cos'])) % 360.0)[ok] for r in ROLES}
+    print(f'context table: {mjd.size} of {ok.size} META rows ({int((~ok).sum())} with an arm below '
+          f'{MIN_TABLE_ALT_DEG} deg)')
+    table = context_table(mjd, alt, az) | {'source_meta': Path(meta_fits).name}
+    np.savez_compressed(out, **table)
+    return table
+
+
+def context_table(mjd, alt, az):
+    """Columns of a context table for n times and the pointings of ``ROLES`` (alt, az: role -> (n,) [deg])."""
+    mjd = np.asarray(mjd, np.float64)
+    alts, azs = (np.concatenate([np.asarray(x[r], np.float64) for r in ROLES]) for x in (alt, az))
+    feats, source = telescope_features(np.tile(mjd, len(ROLES)), alts, azs)
     n = mjd.size
-    print(f'context table: {n} of {ok.size} META rows ({int((~ok).sum())} with an arm below {MIN_TABLE_ALT_DEG} deg)')
-    table = {'obstime_mjd': mjd, 'ipp_height_km': IPP_HEIGHT_KM, 'source_meta': Path(meta_fits).name,
+    table = {'obstime_mjd': mjd, 'ipp_height_km': IPP_HEIGHT_KM,
              'sun_alt_conjugate': sun_alt_conjugate(mjd).astype(np.float32)}
     for k, role in enumerate(ROLES):
         part = slice(k * n, (k + 1) * n)
-        table |= {f'{role}_alt': alt[part].astype(np.float32), f'{role}_az': az[part].astype(np.float32),
+        table |= {f'{role}_alt': alts[part].astype(np.float32), f'{role}_az': azs[part].astype(np.float32),
                   f'{role}_ionex_source': source[part]}
         table |= {f'{role}_{f}': np.asarray(feats[f][part], np.float32) for f in _TABLE_FEATURES}
-    np.savez_compressed(out, **table)
     return table
 
 

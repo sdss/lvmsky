@@ -25,6 +25,7 @@ Stages, in order; each reads the files of the stages before it (`python -m skysu
     context     solar activity, ionosphere and thermosphere of each exposure
     oi-model    Science [O I] 6300 model
     train       sky-transfer network
+    prepare-context   GNSS data and context of the CFrames that will be subtracted
     single, batch   subtract the sky of CFrames with the trained files
     check       which files of these stages exist, are out of date, or must be built
 
@@ -534,6 +535,27 @@ Everything after `check` goes to `python -m mlp_predictor.check`.
 @app.command("check", help=CHECK_HELP, **_FORWARD)
 def check_files(ctx: typer.Context):
     _forward("mlp_predictor.check", ctx)
+
+
+PREPARE_HELP = """Bring the external data of the CFrames that will be sky-subtracted (before `single` / `batch`).
+
+    python -m skysub prepare-context --input-list cframes.txt \\
+        --ionex-dir /data/ionosphere_cache --workers 8
+
+It selects the CFrames as `batch` does and, in parallel with a progress bar: downloads and reduces the GNSS
+station-days of every night (plasma-bubble QA flag), skipping the days in the cache; builds the ionosphere,
+ROTI and thermosphere tables of the exposures that are in no stored table and writes them to the table
+directory (`LVMSKY_IONO_TABLES`) under `--name`. `single` / `batch` then read all of it. `--dry-run` only counts
+what is missing. The tables need the thermosphere models (as `context`); without them the GNSS part is done
+and the exposures left are reported.
+Everything after `prepare-context` goes to `python -m skysub.sky_subtraction_block.prepare_context`.
+"""
+
+
+@app.command("prepare-context", help=PREPARE_HELP, **_FORWARD)
+def prepare_context(ctx: typer.Context):
+    from . import prepare_context as step
+    step.main(ctx.args)
 
 
 @app.command("train", help=TRAIN_HELP, **_FORWARD)

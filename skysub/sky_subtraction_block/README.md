@@ -72,7 +72,9 @@ not have. `--no-bubble-qa` of `single`, `batch` and the legacy entry point skips
 `BUBBLE = -1`); use it offline, where each unreachable request would wait for its timeout. The sky is the same
 either way. The switch enters the fingerprint only when given. `--ionex-dir DIR` of `single` and `batch` names
 the directory of these downloads (default `LVMSKY_IONEX_DIR`, else `skysub/ionosphere_cache`); it is not part of
-the fingerprint.
+the fingerprint. `python -m skysub prepare-context` (module `prepare_context.py`) fetches the station-days of all
+selected CFrames in parallel before a run and builds the context tables of the exposures that are in no stored
+table; see `SKY_SUBTRACTION_PROCEDURE.md`, section 7.
 
 `--cpus C` sets the total logical-CPU budget. `--nproc N` sets workers per
 exposure (default: 1 in batch, 8 in single/legacy). Batch automatically runs up to

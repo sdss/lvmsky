@@ -19,6 +19,7 @@ Stage 7 only reads the saved files.
 | 4 | Context | `python -m skysub context` | decomposition; solar activity, IONEX, GNSS, thermosphere models | context tables and corpus in `LVMSKY_IONO_TABLES` |
 | 5 | [O I] 6300 model | `python -m skysub oi-model` | decomposition, context tables | `<name>.pkl`, `.json`, `_cv.csv` |
 | 6 | Sky-transfer network | `python -m skysub train` | decomposition, context tables | ensemble `.pt`, `.pt.corpus.json` |
+| 7a | Context of the CFrames | `python -m skysub prepare-context` | CFrame headers; GNSS, IONEX, thermosphere models | GNSS station-days in the download directory; context tables of the exposures that are in no stored table |
 | 7 | Sky subtraction | `python -m skysub single` / `batch` | CFrames, ensemble `.pt`, model `.pkl`, context tables | `lvmSFrame-skyml-block-<exposure>.fits` |
 
 `python -m skysub check --decomp-root DIR --stem STEM` reports, for these stages, which files exist, which are
@@ -234,6 +235,37 @@ The diagnostics of a trained ensemble stay in the notebook
 `skysub/notebook_sky_interpolation_triplet_dual_encoder_group_mlp_split_zodi_module.ipynb`.
 
 ## 7. Subtract the sky
+
+Before a large run, bring the external data of its CFrames in one step:
+
+```bash
+python -m skysub prepare-context --input-list cframes.txt --ionex-dir /path/to/ionosphere_cache --workers 8
+```
+
+It selects the CFrames as `batch` does (paths, `--input-list`, or `--redux-dir` with `--mjd`, `--expnum`,
+`--tileid`, `--all-exposures`) and shows a progress bar for each part:
+
+- GNSS station-days of every night, for the plasma-bubble QA flag: downloaded and reduced in `--workers` parallel
+  processes into `roti/` of the download directory; days that are there are skipped. Without this step the first
+  exposure of each night fetches them itself (about four minutes per night).
+- The ionosphere, ROTI and thermosphere tables and the exposure columns of the corpus for the exposures that are
+  in no stored table, written to the table directory under `--name` (default `exposures`) with the functions of
+  the `context` step. `single` and `batch` read them as they read the tables of the stack. This part needs the
+  thermosphere models (`pymsis`, `PyIRI`, HWM14), as `context` does; without them the GNSS part is still done and
+  the command reports how many exposures are left.
+
+`--dry-run` only counts: exposures in the stored tables, exposures that need their context, UT days of GNSS data
+that are missing. An exposure is recognized as the subtraction recognizes it: by the time of `OBSTIME` and the
+altitude and azimuth of the three telescopes. Two cases cannot be stored: a telescope below 5 degrees (wrong
+coordinates in the header), and a time that is already stored with other pointings. Each such exposure is
+printed with its number and the reason, as is each unreadable CFrame, and the step goes on. `batch` computes the
+context of such an exposure itself; if that fails, the exposure is recorded as failed in the batch log and the
+other exposures continue. A rerun under the same `--name` adds rows. The thermosphere values of an exposure follow
+from its own time and pointing (IRI takes the F10.7 of the exposure itself), so they do not depend on which
+exposures of its UT day are computed together.
+
+The [O I] 6300 model with the night field gives a value only for exposures of its own corpus; for the others the
+subtraction keeps the ML coefficient of the line, with or without this step.
 
 ```bash
 python -m skysub single /path/lvmCFrame-00047284.fits --gaia-dir /path/gaia/fibers

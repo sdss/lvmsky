@@ -48,6 +48,24 @@ def test_iri_profile_is_scaled_to_the_measured_tec():
     assert 200 < f['h6300'][0] < f['hmf2'][0]  # 6300 comes from the bottomside
 
 
+def test_features_of_an_exposure_do_not_depend_on_the_other_exposures():
+    pytest.importorskip('PyIRI')
+    pytest.importorskip('pymsis')
+    try:
+        th._hwm()
+    except ImportError:
+        pytest.skip('HWM14 not built')
+    mjd = np.array([60604.99, 60605.05, 60605.20, 60605.35])  # one night across the UT midnight
+    lat, lon, vtec = np.full(4, -29.0), np.full(4, -70.7), np.full(4, 30.0)
+    activity = np.array([182.0, 181.0, 178.0, 175.0]), np.full(4, 170.0), np.full(4, 7.0)  # F10.7 drifts in time
+    together = th.features(mjd, lat, lon, vtec, *activity)
+    for i in range(4):
+        alone = th.features(mjd[i:i + 1], lat[:1], lon[:1], vtec[:1], *(a[i:i + 1] for a in activity))
+        assert all(alone[k][0] == together[k][i] for k in th.FEATURES)
+    assert together['hmf2'][1] != th.features(mjd[1:2], lat[:1], lon[:1], vtec[:1], np.array([150.0]),
+                                              *(a[1:2] for a in activity[1:]))['hmf2'][0]  # IRI reads this F10.7
+
+
 def test_equatorward_wind_lifts_the_southern_layer(monkeypatch):
     class _Hwm:
         @staticmethod

@@ -236,6 +236,28 @@ def build_context(decomp_root, stem, workers=4, force=False):
     return p
 
 
+def exposure_table(iono, thermo, rt):
+    """``EXPOSURE_COLUMNS`` from the row-aligned ionosphere, thermosphere and ROTI tables of the same exposures."""
+    from mlp_predictor import data
+
+    mjd = np.asarray(iono['obstime_mjd'], np.float64)
+    t = {'obstime_mjd': mjd, 'night_mjd': np.floor(mjd - 0.5).astype(np.int32),
+         'sun_alt_conjugate': iono['sun_alt_conjugate']}
+    for k in ('f107_prev', 'f107a', 'ap'):
+        t[k] = thermo[k].astype(np.float32)
+    t['f107'] = data._solar_activity_lookup(mjd, 'f107').astype(np.float32)
+    t['kp'] = data._solar_activity_lookup(mjd, 'kp').astype(np.float32)
+    for a in ARMS:
+        for k in ('alt', 'az', 'ionex_source', *ionosphere._TABLE_FEATURES):
+            t[f'{a}_{k}'] = iono[f'{a}_{k}']
+        for k in thermosphere.FEATURES:
+            t[f'{a}_{k}'] = thermo[f'{a}_{k}'].astype(np.float32)
+        for k in ('roti_max', 'roti_med', 'roti_n'):
+            t[f'{a}_{k}'] = rt[f'{a}_{k}']
+    _derived(t, mjd)
+    return t
+
+
 def build(out, decomp_root, decomp_stem, training_mjd=None):
     """Join the three context tables of ``decomp_stem`` (``paths``) with the decomposition into the corpus."""
     from astropy.table import Table
@@ -253,12 +275,7 @@ def build(out, decomp_root, decomp_stem, training_mjd=None):
     iono, thermo, rt = ({k: v[order] for k, v in x.items()} for x in (iono, thermo, rt))
     mjd = iono['obstime_mjd']
     n = mjd.size
-    t = {'obstime_mjd': mjd, 'night_mjd': np.floor(mjd - 0.5).astype(np.int32),
-         'sun_alt_conjugate': iono['sun_alt_conjugate']}
-    for k in ('f107_prev', 'f107a', 'ap'):
-        t[k] = thermo[k].astype(np.float32)
-    t['f107'] = data._solar_activity_lookup(mjd, 'f107').astype(np.float32)
-    t['kp'] = data._solar_activity_lookup(mjd, 'kp').astype(np.float32)
+    t = exposure_table(iono, thermo, rt)
 
     cfg = DataConfig()
     cfg.decomp_data_root, cfg.decomp_stem = decomp_root, decomp_stem
@@ -275,15 +292,8 @@ def build(out, decomp_root, decomp_stem, training_mjd=None):
     t['near_is_skye'] = np.char.lower(np.asarray(meta['sky_near_label']).astype(str))[j] == 'skye'
 
     for a in ARMS:
-        for k in ('alt', 'az', 'ionex_source', *ionosphere._TABLE_FEATURES):
-            t[f'{a}_{k}'] = iono[f'{a}_{k}']
-        for k in thermosphere.FEATURES:
-            t[f'{a}_{k}'] = thermo[f'{a}_{k}'].astype(np.float32)
-        for k in ('roti_max', 'roti_med', 'roti_n'):
-            t[f'{a}_{k}'] = rt[f'{a}_{k}']
         t[f'{a}_dvtec_event'], t[f'{a}_dvtec_event_dist_km'], t[f'{a}_dvtec_event_el'] = (
             np.full(n, np.nan, np.float32) for _ in range(3))
-    _derived(t, mjd)
     for night in np.unique(t['night_mjd']):
         parts = []
         for sta in roti.STATIONS:

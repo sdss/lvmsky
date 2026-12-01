@@ -33,7 +33,7 @@ include-package-data = true
 where = ["src"]
 
 [tool.setuptools.package-data]
-lvm_medians = ["data/*.vot"]
+lvm_medians = ["data/*.vot", "data/*.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

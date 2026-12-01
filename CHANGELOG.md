@@ -2,7 +2,39 @@
 
 ## Unreleased
 
+### Fixed
+
+- Medians (2026-12-01): SkyE / SkyW fiber rows are now extinction-corrected with their own airmass. lvmdrp
+  `apply_fluxcal` (1.3.2 and main) multiplies every FLUX / SKY fiber row by 10^(0.4 k X_sci); only the separate
+  SKY_EAST / SKY_WEST model extensions use `SKYEAM` / `SKYWAM`. `build-medians` (median and faint-fiber modes)
+  multiplies sky rows by 10^(0.4 k (X_own - X_sci)), k from the DRP curve (lvmcore `etc/lco_extinction.txt`, bundled
+  in `lvm_medians/data`), before the medians; IVAR is scaled to match. The DRP telluric division is not changed:
+  for FLUXCAL MOD it is made with X_sci on every row, and the decomposition undoes it with `sci_airmass`
+  (`drp_transmission`). New stacks carry `SKYEXT = 'OWN'` in the primary header. The correction is a marked
+  DRP-bug workaround tied to DRPVER (`lvm_medians.stack.DRP_SKY_AIRMASS_BUG`: tags 1.0.0-1.3.2, checked in the
+  lvmdrp source, and `knox`); an unlisted DRPVER is corrected as a buggy one (lvmdrp main still has the bug) with a
+  warning that cannot be silenced: printed to stderr, written to the run log, returned as `unverified_drpver` and
+  stored as `SKYEXTW` in the stack header. A version listed in `DRP_SKY_AIRMASS_FIXED` is used without
+  correction. On the three local knox SFrames the CLI stack equals the
+  median of the observed FLUX + SKY of the same fibers times the factor to 2.4e-7 (SkyE of exposure 5467,
+  Delta X = -0.37: factor 0.873 at 3700-4000 A). Check on lvmCFrame-00015361 (FLUXCAL SCI, X_sci 1.439, SkyE 1.554,
+  SkyW 1.473): the ratio of the median FLUX of the sky fibers to SKY_EAST / SKY_WEST on the same rows fits
+  Delta X = 0.113 / 0.036 (header 0.116 / 0.035); after the correction the ratio is flat, 1.005-1.012 over
+  3700-9700 A for SkyE (before 0.971-1.012). SkyML (`sky_subtraction/io.py`) and the ML normalisation still use
+  the DRP convention, matching the deployed models.
+
 ### Added
+
+- Command `prepare-context` (2026-11-30): the external data of the CFrames that will be sky-subtracted is
+  brought in one step before `single` / `batch`. It selects the CFrames as `batch` does and, with a progress bar,
+  (1) downloads and reduces the GNSS station-days of every night in parallel processes (plasma-bubble QA flag;
+  cached days are skipped) and (2) builds the ionosphere, ROTI and thermosphere tables and the exposure columns of
+  the corpus for the exposures that are in no stored table, writing them to the table directory under `--name`.
+  The subtraction then reads them as it reads the tables of a stack. `--dry-run` only counts what is missing.
+  `single` and `batch` are unchanged: without the step they still fetch and compute what they need. The table
+  builders gained row functions shared with the `context` step (`ionosphere.context_table`,
+  `roti.context_rows`, `thermosphere.context_rows`, `iono_corpus.exposure_table`); the knox corpus rebuilt with
+  them equals the stored one in all 146 data columns.
 
 - `--ionex-dir DIR` of `single` and `batch` (2026-11-30): the directory of the downloads (GNSS station-days
   of the plasma-bubble QA; IONEX maps and the HWM14 build for an exposure that is in no stored corpus) can be
@@ -51,6 +83,15 @@
   `context` help and the procedure list what the context holds.
 
 ### Changed
+
+- Thermosphere context: IRI takes the F10.7 of the exposure itself (2026-11-30). `thermosphere.features` gave
+  IRI the median F10.7 of the rows of a UT day computed together, so the IRI columns of an exposure (`hmf2`,
+  `log10_nmf2`, `b_bot`, `log10_tec_scale`, `log10_model6300`, `h6300`, `log10_model7774`) depended on which
+  other exposures were in the call. IRI now gets the previous-day F10.7 at the exposure time, clipped to
+  60-300 sfu, the value NRLMSIS already gets; one IRI call per exposure. The knox thermosphere table and corpus
+  were rebuilt with `python -m skysub context` (26 min): against the former table the Science-arm `hmf2`
+  changes by 0.11 km (median), 1.0 km (95%), 8 km (max) and `log10_model6300` by 0.001 / 0.021 / 0.045 dex.
+  The [O I] 6300 model and the ensemble built on the former table must be rebuilt.
 
 - No Gaia archive status page in the output (2026-11-30). `lvmdrp` imports `astroquery.gaia`, whose module-level
   client downloads the status page of the ESA Gaia archive and prints it; while the archive is closed for DR4

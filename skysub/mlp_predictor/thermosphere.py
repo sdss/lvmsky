@@ -6,7 +6,9 @@ column (``ionosphere.py``) gives no height.  For each telescope's 285 km pierce 
 
 - PyIRI (IRI-2020 F2 parameters, CCIR) gives the electron-density profile; it is scaled by one factor so that its
   vertical TEC (100-2000 km) equals the measured UQRG VTEC at the same point and time.  hmF2 and the bottomside
-  thickness are IRI's (not measured); NmF2 and the profile amplitude are TEC-anchored.
+  thickness are IRI's (not measured); NmF2 and the profile amplitude are TEC-anchored.  IRI takes the
+  F10.7 of the previous day at the exposure time, clipped to 60-300 sfu, as NRLMSIS does, so the profile of an
+  exposure follows from its time and pointing alone.
 - NRLMSIS 2.1 (pymsis) gives [O2], [N2], [O] and the neutral temperature, driven by the previous day's F10.7, its
   81-day mean and the 3-hour ap from the GFZ table already used by SkyML.
 - HWM14 gives the neutral wind at 285 km; its magnetic-meridional part U drives the plasma along the field, which
@@ -178,12 +180,13 @@ def features(mjd, lat, lon, vtec, f107_prev, f107a, ap):
     n = mjd.size
     edp = np.empty((n, ALT_KM.size))
     hm, nm, bb = np.empty(n), np.empty(n), np.empty(n)
-    day = np.floor(mjd).astype(int)
-    for d in np.unique(day):
-        k = np.flatnonzero(day == d)
+    # IRI takes the F10.7 of the row itself (previous day, at the exposure time, as NRLMSIS below), so the profile
+    # of an exposure does not depend on the rows computed with it: one IRI call per UT day and F10.7 value.
+    day, f107_iri = np.floor(mjd).astype(int), np.clip(np.asarray(f107_prev, np.float64), 60.0, 300.0)
+    for d, f in np.unique(np.column_stack([day, f107_iri]), axis=0):
+        k = np.flatnonzero((day == d) & (f107_iri == f))
         date = ionosphere._MJD0 + dt.timedelta(days=int(d))
-        f = float(np.clip(np.nanmedian(f107_prev[k]), 60.0, 300.0))
-        edp[k], hm[k], nm[k], bb[k] = _iri_day(date, (mjd[k] - d) * 24.0, lat[k], lon[k], f)
+        edp[k], hm[k], nm[k], bb[k] = _iri_day(date, (mjd[k] - d) * 24.0, lat[k], lon[k], float(f))
     scale = vtec / _tec(edp)
     ne = edp * scale[:, None]  # m^-3
     when = (np.datetime64('1858-11-17') + (mjd * 86400e3).astype('timedelta64[ms]')).astype('datetime64[ms]')
@@ -248,10 +251,16 @@ def bundled_table():
 
 def build_table(iono_table, out):
     """Per-role thermosphere features for every row of a bundled ionosphere context table."""
+    table = context_rows(np.load(iono_table), verbose=True)
+    np.savez_compressed(out, **table)
+    return table
+
+
+def context_rows(t, verbose=False):
+    """The thermosphere table columns for the rows of an ionosphere context table ``t``."""
     from mlp_predictor import data
 
-    t = np.load(iono_table)
-    mjd = t['obstime_mjd'].astype(np.float64)
+    mjd = np.asarray(t['obstime_mjd'], np.float64)
     f107_prev = data._solar_activity_lookup(mjd - 1.0, 'f107').astype(np.float64)
     f107a = data._solar_activity_lookup(mjd, 'f107_81d').astype(np.float64)
     ap = kp_to_ap(data._solar_activity_lookup(mjd, 'kp').astype(np.float64))
@@ -259,8 +268,8 @@ def build_table(iono_table, out):
     for role in ROLES:
         f = features(mjd, t[f'{role}_ipp_lat'], t[f'{role}_ipp_lon'], t[f'{role}_vtec'], f107_prev, f107a, ap)
         table |= {f'{role}_{k}': np.asarray(v, np.float32) for k, v in f.items()}
-        print(f'{role}: done', flush=True)
-    np.savez_compressed(out, **table)
+        if verbose:
+            print(f'{role}: done', flush=True)
     return table
 
 

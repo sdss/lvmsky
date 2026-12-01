@@ -11,12 +11,14 @@ from typer.main import get_command
 from lvm_medians.cli import app
 from lvm_medians.gaia import cache_status, derive_fiber_table, fetch_gaia
 from lvm_medians.stack import (
+    DRP_SKY_AIRMASS_FIXED,
     FIBER_ROLE_CODES,
     N_FIBERS,
     build_stack,
     gaia_clean_mask,
     gaia_ratio_clean_mask,
     read_manifest,
+    sky_extinction_factors,
 )
 
 
@@ -36,7 +38,16 @@ def make_sframe(path: Path) -> None:
             "targettype": ["science"] * 6,
         }
     )
-    header = fits.Header({"EXPNUM": 1, "DRPVER": "test", "BUNIT": "erg / (Angstrom s cm2)"})
+    header = fits.Header(
+        {
+            "EXPNUM": 1,
+            "DRPVER": "1.3.2",
+            "BUNIT": "erg / (Angstrom s cm2)",
+            "SCIAM": 1.2,
+            "SKYEAM": 1.5,
+            "SKYWAM": 1.2,
+        }
+    )
     fits.HDUList(
         [
             fits.PrimaryHDU(header=header),
@@ -128,6 +139,13 @@ def test_build_modes_and_combined_ivar(tmp_path: Path) -> None:
         # No pointing headers: SkyE is the near arm.  Column j is fiberid j + 1.
         assert roles[0, :6].tolist() == [1, 1, 2, 2, 3, 3]
         assert not roles[0, 6:].any()
+        # SkyE (X 1.5) moves from the DRP Science-airmass correction (X 1.2) to its own;
+        # SkyW has the Science airmass and Science rows never change.
+        curve = np.loadtxt(Path(__file__).parents[1] / "src/lvm_medians/data/lco_extinction.txt")
+        k = np.interp(hdul["WAVE"].data, curve[:, 0], curve[:, 1])
+        np.testing.assert_allclose(hdul["FLUX_SKY_NEAR"].data[0], 4.5 * 10 ** (0.4 * k * 0.3), rtol=1e-6)
+        np.testing.assert_allclose(hdul["FLUX_SKY_FAR"].data[0], 6.5, rtol=1e-6)
+        assert hdul[0].header["SKYEXT"] == "OWN"
         meta = hdul["META"].data[0]
         for role, column in (("sci", "fibers_sci_used"), ("sky_near", "fibers_sky_near_used"),
                              ("sky_far", "fibers_sky_far_used")):
@@ -173,8 +191,38 @@ def test_build_modes_and_combined_ivar(tmp_path: Path) -> None:
     assert result["complete"]
     with fits.open(faint) as hdul:
         assert hdul["FLUX"].data.shape == (3, 8)
-        np.testing.assert_allclose(hdul["IVAR"].data, 2.0)
+        # Rows: Sci, SkyE, SkyW. Only the SkyE row is rescaled by its extinction factor.
+        factor = 10 ** (0.4 * k * 0.3)
+        np.testing.assert_allclose(hdul["IVAR"].data[[0, 2]], 2.0)
+        np.testing.assert_allclose(hdul["IVAR"].data[1], 2.0 / factor**2, rtol=1e-5)
+        np.testing.assert_allclose(hdul["FLUX"].data[1], 4.0 * factor, rtol=1e-6)
         assert hdul[0].header["NFIBTEL"] == 1
+
+
+def test_sky_extinction_factors_follow_drp_version(monkeypatch) -> None:
+    wave = np.array([4000.0, 8000.0])
+    telescopes = np.array(["Sci", "SkyE", "SkyW"])
+    header = fits.Header({"DRPVER": "1.3.2", "SCIAM": 1.2, "SKYEAM": 1.5, "SKYWAM": 1.2})
+    factors = sky_extinction_factors(header, wave, telescopes)
+    assert factors[0].tolist() == [1.0, 1.0] and factors[2].tolist() == [1.0, 1.0]
+    assert np.all(factors[1] > 1.0) and factors[1, 0] > factors[1, 1]
+    header["DRPVER"] = "9.9.9"  # unlisted: corrected as buggy, the build warns
+    np.testing.assert_array_equal(sky_extinction_factors(header, wave, telescopes), factors)
+    monkeypatch.setattr("lvm_medians.stack.DRP_SKY_AIRMASS_FIXED", DRP_SKY_AIRMASS_FIXED | {"9.9.9"})
+    assert np.all(sky_extinction_factors(header, wave, telescopes) == 1.0)
+
+
+def test_unverified_drpver_warns_in_build(tmp_path: Path, capsys) -> None:
+    sframe = tmp_path / "lvmSFrame-00000001.fits"
+    make_sframe(sframe)
+    with fits.open(sframe, mode="update") as hdul:
+        hdul[0].header["DRPVER"] = "1.3.3dev"
+    manifest = tmp_path / "sframes.txt"
+    manifest.write_text(f"{sframe}\n", encoding="utf-8")
+    result = build_stack(manifest, tmp_path / "median.fits", workers=1)
+    assert result["complete"] and result["unverified_drpver"] == ["1.3.3dev"]
+    assert "WARNING: DRPVER ['1.3.3dev'] not verified" in capsys.readouterr().err
+    assert fits.getheader(tmp_path / "median.fits")["SKYEXTW"] == "1.3.3dev"
 
 
 def test_partial_build_records_bad_input(tmp_path: Path) -> None:

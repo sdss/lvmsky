@@ -477,14 +477,20 @@ def build_table(iono_table, out, stations=STATIONS):
     Field-aligned search (``aligned=True``, 200 km, 10 min): bubbles are elongated along the magnetic meridian, and
     the aligned distance lifts the share of rows with samples from ~60% to ~92%.
     """
-    t = np.load(iono_table)
-    table = {'obstime_mjd': t['obstime_mjd'].astype(np.float64)}
+    table = context_rows(np.load(iono_table), stations)
+    for role in ROLES:
+        print(f'{role}: {np.mean(table[f"{role}_roti_n"] > 0):.1%} of rows have samples', flush=True)
+    np.savez_compressed(out, **table)
+    return table
+
+
+def context_rows(t, stations=STATIONS):
+    """The ROTI table columns for the rows of an ionosphere context table ``t`` (cached station-days only)."""
+    table = {'obstime_mjd': np.asarray(t['obstime_mjd'], np.float64)}
     for role in ROLES:
         f = roti_at(table['obstime_mjd'], t[f'{role}_ipp_lat'], t[f'{role}_ipp_lon'], stations, aligned=True)
         table |= {f'{role}_roti_max': f[:, 0].astype(np.float32), f'{role}_roti_med': f[:, 1].astype(np.float32),
                   f'{role}_roti_n': f[:, 2].astype(np.int32)}
-        print(f'{role}: {np.mean(f[:, 2] > 0):.1%} of rows have samples', flush=True)
-    np.savez_compressed(out, **table)
     return table
 
 
