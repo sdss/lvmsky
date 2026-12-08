@@ -102,6 +102,19 @@ After `run` has ended, `serve` shows the final state. `status` works over plain 
 copy or move the whole root including `archive.sqlite` (`rsync -a`). Paths of files inside the root are stored
 relative to it, so they stay valid. Rows reused from another cache keep that cache's absolute path.
 
+**Certificates.** RAMSAC sends only its own certificate, without the Let's Encrypt intermediate `YR1`. macOS curl
+completes the chain itself; OpenSSL on Linux does not (`curl: (60) unable to get local issuer certificate`). If
+`ROOT/ca-bundle.pem` exists, `run` hands it to curl (`CURL_CA_BUNDLE`), with full verification kept. Build it from
+the system store plus the two intermediates named in the certificates (`YR1`, and `Root YR` cross-signed by ISRG
+Root X1), and check the chain first:
+
+```bash
+curl -s http://yr1.i.lencr.org/ | openssl x509 -inform DER > yr1.pem
+curl -s http://yr.i.lencr.org/  | openssl x509 -inform DER > yr.pem
+openssl verify -CAfile /etc/ssl/certs/ca-certificates.crt -untrusted yr.pem yr1.pem     # must print OK
+cat /etc/ssl/certs/ca-certificates.crt yr1.pem yr.pem > $LVMSKY_GNSS_ARCHIVE/ca-bundle.pem
+```
+
 ## Module roles
 
 | File | Role |

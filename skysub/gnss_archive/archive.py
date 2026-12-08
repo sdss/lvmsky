@@ -239,6 +239,9 @@ class Archive:
         self.limits = HOST_LIMITS | (host_limits or {})
         self.min_interval, self.fetch, self.log, self.backoff = min_interval, fetch, log, backoff
         self.con = connect(root)
+        bundle = self.root / 'ca-bundle.pem'  # system CAs plus intermediates a host fails to send (README)
+        if bundle.is_file():
+            os.environ['CURL_CA_BUNDLE'] = str(bundle)
         self.lock = threading.Lock()
         self.host_next = {}  # host -> earliest time of the next request start
         self.host_fails = {}  # host -> consecutive transient failures (cool-down)
