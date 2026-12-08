@@ -70,27 +70,22 @@ works.
 
 ## Running on a server
 
-Nothing is Mac-specific: Python 3.11, curl and SQLite are all it needs. Copy or clone `lvmsky`, create the venv, and
-on the server:
+Nothing is Mac-specific. The package needs only Python >= 3.11, curl and SQLite (stdlib), so on a server no venv
+is needed: `python3 -m skysub.gnss_archive` is the same command as `python -m skysub gnss-archive`. Run it from the
+repository root `lvmsky/`.
 
 ```bash
-cd lvmsky
-export LVMSKY_GNSS_ARCHIVE=/data/lvm/gnss_rays
-.venv/bin/python -m skysub gnss-archive plan --nights-csv nights.csv     # nights.csv: column night_mjd
-nohup .venv/bin/python -m skysub gnss-archive run > $LVMSKY_GNSS_ARCHIVE/run.log 2>&1 &
-# or: tmux new -s gnss '.venv/bin/python -m skysub gnss-archive run'   (detach with Ctrl-b d)
+cd lvmsky && git fetch && git switch oi-dedicated-mlp      # the branch that has skysub/gnss_archive
+export LVMSKY_GNSS_ARCHIVE=/data/lvm/gnss_rays             # any directory with ~70 GB free
+python3 -m skysub.gnss_archive plan --nights-csv skysub/gnss_archive/corpus_nights.csv
+tmux new -s gnss 'python3 -m skysub.gnss_archive run'      # detach: Ctrl-b d; back: tmux attach -t gnss
+# or: nohup python3 -m skysub.gnss_archive run > $LVMSKY_GNSS_ARCHIVE/run.log 2>&1 &
 ```
 
-To produce `nights.csv` locally:
+To watch the run from the laptop, forward the port and open http://127.0.0.1:8787:
 
 ```bash
-.venv/bin/python -c "import pandas as p; p.read_csv('skysub/experiments_external_data_v1/base/all_rows_table.csv', usecols=['night_mjd']).drop_duplicates().to_csv('nights.csv', index=False)"
-```
-
-Then copy `nights.csv` to the server. To watch the run from the laptop:
-
-```bash
-ssh -N -L 8787:127.0.0.1:8787 user@server     # then open http://127.0.0.1:8787
+ssh -N -L 8787:127.0.0.1:8787 user@server
 ```
 
 After `run` has ended, `serve` shows the final state. `status` works over plain ssh. To continue on another machine,
@@ -105,6 +100,7 @@ another cache keep that cache's absolute path.
 | `archive.py` | task planning, SQLite state store, curl transfer with resume and error classes, per-host scheduler |
 | `monitor.py` | `snapshot()` of the state (counts, rates, ETA, calendar codes) and the stdlib HTTP server |
 | `monitor.html` | the single-page monitor (no external resources) |
+| `corpus_nights.csv` | the 869 corpus nights (`night_mjd` of `experiments_external_data_v1/base/all_rows_table.csv`, 18,640 exposures, 2026-12-08), so a server needs no corpus table |
 | `stations.csv` | the 43 stations plus `BRDC` (nav) and `WHU-OSB` (bias): source, position, URL patterns, local path |
 | `tests/test_archive.py` | fake local HTTP host: planning and reuse, done / missing / fallback / retry, failed and retry-failed, resume after `kill`, calendar codes |
 
