@@ -26,6 +26,7 @@ Stages, in order; each reads the files of the stages before it (`python -m skysu
     oi-model    Science [O I] 6300 model
     train       sky-transfer network
     prepare-context   GNSS data and context of the CFrames that will be subtracted
+    gnss-archive      raw GNSS station-days of all corpus nights: plan, run, status, serve, retry-failed
     single, batch   subtract the sky of CFrames with the trained files
     check       which files of these stages exist, are out of date, or must be built
 
@@ -555,6 +556,26 @@ Everything after `prepare-context` goes to `python -m skysub.sky_subtraction_blo
 @app.command("prepare-context", help=PREPARE_HELP, **_FORWARD)
 def prepare_context(ctx: typer.Context):
     from . import prepare_context as step
+    step.main(ctx.args)
+
+
+GNSS_ARCHIVE_HELP = """Download the raw GNSS data (RINEX obs, broadcast nav, satellite biases) of every station for
+every corpus night, resumably and in parallel per host, with a live web monitor.
+
+    python -m skysub gnss-archive plan --root /data/gnss_rays \\
+        --nights-csv skysub/experiments_external_data_v1/base/all_rows_table.csv
+    python -m skysub gnss-archive run --root /data/gnss_rays --open
+
+Subcommands: `plan`, `run`, `status`, `serve` (monitor only), `retry-failed`. Killing `run` and starting it again
+continues where it stopped. Everything after `gnss-archive` goes to `python -m skysub.gnss_archive`; see
+`skysub/gnss_archive/README.md`.
+"""
+
+
+@app.command("gnss-archive", help=GNSS_ARCHIVE_HELP, **_FORWARD)
+def gnss_archive(ctx: typer.Context):
+    from skysub.gnss_archive import cli as step
+    sys.argv[0] = "python -m skysub gnss-archive"
     step.main(ctx.args)
 
 

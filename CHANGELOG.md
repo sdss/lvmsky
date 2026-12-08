@@ -25,6 +25,19 @@
 
 ### Added
 
+- Command `gnss-archive` (2026-12-08): `python -m skysub gnss-archive plan | run | status | serve | retry-failed`
+  (package `skysub/gnss_archive`, stdlib + curl) downloads the raw GNSS data of the 43 stations of
+  `experiments_gnss_rays_v1`, plus the merged broadcast nav and WHU OSB, for UT days N and N+1 of every corpus night.
+  The full corpus plan is 869 nights, 957 UT days and 43,065 files, about 68 GB. Files are stored as served, with
+  the v1 names, in `--root`. Already cached files (also from `--reuse` caches) and `missing.txt` entries are taken
+  over without a download. State lives in `ROOT/archive.sqlite`. Every file goes through `.part` and an atomic
+  rename, and a stopped run resumes with HTTP Range / FTP REST. 404, FTP 550 and RAMSAC 403 are recorded as
+  missing; other errors are retried with backoff, then marked failed. Each host gets 1-2 streams and >= 1 s between
+  requests. A local web monitor (`http://127.0.0.1:8787`, from `run` or `serve`) shows progress bars, hosts, a
+  station table, a UT-day calendar and errors. Server use and `ssh -L` are described in
+  `skysub/gnss_archive/README.md`. Pilot: nights 60603-60604 (UT 2024-10-20 ... 22), run, killed with `kill`, and
+  resumed.
+
 - Command `prepare-context` (2026-11-30): the external data of the CFrames that will be sky-subtracted is
   brought in one step before `single` / `batch`. It selects the CFrames as `batch` does and, with a progress bar,
   (1) downloads and reduces the GNSS station-days of every night in parallel processes (plasma-bubble QA flag;

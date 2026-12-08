@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GNSS archive monitor</title>
+<style>
+:root {
+  --bg: #f6f7f9; --panel: #ffffff; --ink: #1c2330; --muted: #6a7384; --line: #e1e5eb;
+  --done: #2e9e57; --partial: #9fd8a9; --prog: #f2c230; --none: #ffffff; --miss: #a3a9b4; --fail: #d64545;
+  --off: #eef0f3;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #12151b; --panel: #1b2029; --ink: #e5e9f0; --muted: #96a0b2; --line: #2c3340;
+    --done: #3fb468; --partial: #2f6b40; --prog: #d6a91d; --none: #f4f5f7; --miss: #6a7180; --fail: #e05656;
+    --off: #222833;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.4 -apple-system, "Segoe UI", Roboto, sans-serif; }
+header { display: flex; flex-wrap: wrap; gap: 12px; align-items: baseline; padding: 16px 20px 4px; }
+h1 { font-size: 20px; margin: 0; }
+h2 { font-size: 15px; margin: 0 0 10px; }
+.muted { color: var(--muted); }
+.pill { padding: 2px 10px; border-radius: 99px; font-size: 12px; font-weight: 600; color: #fff; }
+.pill.on { background: var(--done); } .pill.off { background: var(--miss); }
+main { display: grid; gap: 14px; padding: 12px 20px 30px; grid-template-columns: repeat(12, 1fr); }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; min-width: 0; }
+.w12 { grid-column: span 12; } .w8 { grid-column: span 8; } .w6 { grid-column: span 6; } .w4 { grid-column: span 4; }
+@media (max-width: 900px) { .w8, .w6, .w4 { grid-column: span 12; } main { padding: 12px 16px; } }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-top: 12px; }
+.kpi b { display: block; font-size: 20px; font-variant-numeric: tabular-nums; }
+.kpi span { color: var(--muted); font-size: 12px; }
+.bar { display: flex; height: 16px; border-radius: 5px; overflow: hidden; border: 1px solid var(--line); background: var(--none); }
+.bar.big { height: 26px; }
+.bar div { height: 100%; }
+.s-d { background: var(--done); } .s-a { background: var(--partial); } .s-i, .s-r, .s-q { background: var(--prog); }
+.s-n, .s-p { background: var(--none); }
+.s-s { background: linear-gradient(135deg, var(--done) 50%, var(--none) 50%); } .s-m { background: var(--miss); } .s-f { background: var(--fail); }
+.legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--muted); margin: 8px 0; }
+.legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; border: 1px solid var(--line); vertical-align: -2px; margin-right: 4px; }
+.srcrow { display: grid; grid-template-columns: 70px 1fr 150px; gap: 10px; align-items: center; margin: 6px 0; font-size: 13px; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+th, td { padding: 4px 6px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+th:first-child, td:first-child, th.l, td.l { text-align: left; }
+th { color: var(--muted); font-weight: 600; cursor: pointer; user-select: none; }
+tbody tr { cursor: pointer; } tbody tr:hover { background: var(--off); } tr.sel { background: var(--off); }
+.scroll { overflow: auto; max-height: 420px; }
+.cal { display: flex; flex-wrap: wrap; gap: 14px; }
+.month { width: 128px; }
+.month .t { font-size: 11px; color: var(--muted); margin-bottom: 3px; }
+.month .g { display: grid; grid-template-columns: repeat(7, 16px); gap: 2px; }
+.month .g div { width: 16px; height: 16px; border-radius: 3px; border: 1px solid var(--line); }
+.month .g div.x { background: var(--off); border-color: transparent; }
+.month .g div.e { visibility: hidden; }
+select { font: inherit; padding: 3px 6px; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; }
+.err { font-size: 12px; border-bottom: 1px solid var(--line); padding: 4px 0; word-break: break-word; }
+#tip { position: fixed; pointer-events: none; background: var(--ink); color: var(--bg); font-size: 12px; padding: 4px 8px; border-radius: 6px; display: none; z-index: 5; }
+</style>
+</head>
+<body>
+<header>
+  <h1>GNSS archive monitor</h1>
+  <span id="run" class="pill off">stopped</span>
+  <span class="muted" id="root"></span>
+  <span class="muted" id="updated"></span>
+</header>
+<main>
+  <section class="card w12">
+    <h2>Overall progress</h2>
+    <div class="bar big" id="allbar"></div>
+    <div class="legend">
+      <span><i class="s-d"></i>done</span><span><i class="s-r"></i>downloading / retrying</span>
+      <span><i class="s-p"></i>not started</span><span><i class="s-m"></i>missing on host</span>
+      <span><i class="s-f"></i>failed</span>
+    </div>
+    <div class="kpis" id="kpis"></div>
+  </section>
+  <section class="card w6"><h2>By source</h2><div id="sources"></div></section>
+  <section class="card w6"><h2>Hosts</h2>
+    <table><thead><tr><th>Host</th><th>Streams</th><th>Active</th><th>Left</th><th>Files/h</th><th>MB/min</th><th>ETA h</th></tr></thead>
+    <tbody id="hosts"></tbody></table>
+    <h2 style="margin-top:14px">Downloading now</h2>
+    <table><thead><tr><th>Station</th><th class="l">UT day</th><th class="l">Host</th><th>MB so far</th><th>Seconds</th></tr></thead>
+    <tbody id="running"></tbody></table>
+  </section>
+  <section class="card w12">
+    <h2>UT days &nbsp;<select id="pick"></select></h2>
+    <div class="legend">
+      <span><i class="s-n"></i>not started</span><span><i class="s-i"></i>downloading now</span>
+      <span><i class="s-s"></i>partly on disk, rest waiting</span>
+      <span><i class="s-d"></i>all files</span><span><i class="s-a"></i>partial (some missing on host)</span>
+      <span><i class="s-m"></i>nothing on host</span><span><i class="s-f"></i>failed</span>
+      <span><i style="background:var(--off)"></i>not in the plan</span>
+    </div>
+    <div class="cal" id="cal"></div>
+  </section>
+  <section class="card w8"><h2>Stations</h2>
+    <div class="scroll"><table><thead><tr id="sthead"></tr></thead><tbody id="stations"></tbody></table></div>
+  </section>
+  <section class="card w4"><h2>Recent errors</h2><div class="scroll" id="errors"></div></section>
+</main>
+<div id="tip"></div>
+<script>
+const $ = id => document.getElementById(id);
+const fmtB = b => b >= 1e9 ? (b / 1e9).toFixed(2) + ' GB' : b >= 1e6 ? (b / 1e6).toFixed(1) + ' MB' : (b / 1e3).toFixed(0) + ' kB';
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+const DAYNAME = {n: 'not started', i: 'downloading now', s: 'partly on disk, rest waiting', d: 'all files', a: 'partial', m: 'nothing on host', f: 'failed'};
+const CELLNAME = {p: 'not started', q: 'retrying', r: 'downloading', d: 'done', m: 'missing on host', f: 'failed'};
+let data = null, pick = 'all', sortKey = 'station', sortDir = 1;
+
+function bar(c, total) {
+  const parts = [['d', c.done], ['r', c.running], ['m', c.missing], ['f', c.failed], ['p', c.pending]];
+  return parts.filter(p => p[1] > 0).map(p => `<div class="s-${p[0]}" style="width:${100 * p[1] / total}%" title="${p[1]}"></div>`).join('');
+}
+
+function render() {
+  const d = data;
+  if (d.error) { $('root').textContent = d.error; return; }
+  $('run').className = 'pill ' + (d.run_alive ? 'on' : 'off');
+  $('run').textContent = d.run_alive ? `running (pid ${d.run_pid})` : 'stopped';
+  $('root').textContent = d.root;
+  $('updated').textContent = 'updated ' + new Date(d.now * 1000).toLocaleTimeString();
+  const t = d.totals, total = Object.values(t).reduce((a, b) => a + b, 0) || 1;
+  $('allbar').innerHTML = bar(t, total);
+  const bytes = Object.values(d.sources).reduce((a, s) => a + s.bytes, 0);
+  const left = Object.values(d.sources).reduce((a, s) => a + s.bytes_left_est, 0);
+  const fph = d.hosts.reduce((a, h) => a + h.files_per_h, 0), mbm = d.hosts.reduce((a, h) => a + h.mb_per_min, 0);
+  const fin = t.done + t.missing + t.failed;
+  $('kpis').innerHTML = [
+    [`${(100 * fin / total).toFixed(1)}%`, `${fin} / ${total} files settled`],
+    [t.done, 'files on disk'], [t.missing, 'missing on host'], [t.failed, 'failed'],
+    [fmtB(bytes), 'on disk'], [fmtB(left), 'still expected (est.)'],
+    [`${fph.toFixed(0)} files/h`, `${mbm.toFixed(1)} MB/min (last 30 min of this run)`],
+    [d.eta_h == null ? '—' : d.eta_h + ' h', 'ETA (slowest host)'],
+    [`${d.nights} / ${d.days.length}`, 'nights / UT days planned'],
+  ].map(k => `<div class="kpi"><b>${k[0]}</b><span>${k[1]}</span></div>`).join('');
+  $('sources').innerHTML = Object.entries(d.sources).map(([name, s]) => {
+    const n = s.pending + s.running + s.done + s.missing + s.failed;
+    return `<div class="srcrow"><b>${esc(name)}</b><div class="bar">${bar(s, n)}</div>` +
+      `<span class="muted">${s.done}/${n} · ${fmtB(s.bytes)}</span></div>`;
+  }).join('');
+  let limits = {};
+  try { limits = JSON.parse(d.limits || '{}'); } catch (e) {}
+  $('hosts').innerHTML = d.hosts.map(h => `<tr><td>${esc(h.host)}</td><td>${limits[h.host] ?? 1}</td><td>${h.running}</td>` +
+    `<td>${h.left}</td><td>${h.files_per_h}</td><td>${h.mb_per_min}</td><td>${h.eta_h ?? '—'}</td></tr>`).join('');
+  $('running').innerHTML = d.running.map(r => `<tr><td>${esc(r.station)}</td><td class="l">${r.date}</td>` +
+    `<td class="l">${esc(r.host)}</td><td>${(r.bytes / 1e6).toFixed(1)}</td><td>${r.seconds}</td></tr>`).join('') ||
+    '<tr><td colspan="5" class="muted l">nothing</td></tr>';
+  const sel = $('pick'), opts = ['all', ...d.stations.map(s => s.station)];
+  if (sel.options.length !== opts.length) {
+    sel.innerHTML = opts.map(o => `<option value="${esc(o)}">${o === 'all' ? 'All files of the day' : esc(o)}</option>`).join('');
+  }
+  sel.value = pick;
+  calendar();
+  stations();
+  $('errors').innerHTML = d.errors.map(e => `<div class="err"><span class="muted">${new Date(e.ts * 1000).toLocaleString()} · ` +
+    `${esc(e.station)} ${e.day ?? ''}</span><br>${esc(e.message)}</div>`).join('') || '<div class="muted">none</div>';
+}
+
+function dayCounts(k) {
+  const c = {};
+  for (const s of Object.values(data.cells)) { const x = s[k]; if (x !== '.') c[x] = (c[x] || 0) + 1; }
+  return Object.entries(c).map(([x, n]) => `${n} ${CELLNAME[x]}`).join(', ');
+}
+
+function calendar() {
+  const d = data, idx = new Map(d.days.map((x, k) => [x, k]));
+  if (!d.days.length) { $('cal').innerHTML = '<span class="muted">nothing planned</span>'; return; }
+  const codes = pick === 'all' ? d.day_status : d.cells[pick];
+  const first = new Date(d.days[0] + 'T00:00:00Z'), last = new Date(d.days[d.days.length - 1] + 'T00:00:00Z');
+  let html = '';
+  for (let m = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth(), 1)); m <= last; m.setUTCMonth(m.getUTCMonth() + 1)) {
+    const y = m.getUTCFullYear(), mo = m.getUTCMonth(), ndays = new Date(Date.UTC(y, mo + 1, 0)).getUTCDate();
+    let g = '<div class="e"></div>'.repeat((new Date(Date.UTC(y, mo, 1)).getUTCDay() + 6) % 7);
+    for (let day = 1; day <= ndays; day++) {
+      const iso = `${y}-${String(mo + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`, k = idx.get(iso);
+      if (k === undefined) { g += `<div class="x" data-t="${iso}: not in the plan"></div>`; continue; }
+      const c = codes[k];
+      const label = pick === 'all' ? `${iso}: ${DAYNAME[c]} (${dayCounts(k)})` : `${iso} ${pick}: ${CELLNAME[c] || 'not planned'}`;
+      g += `<div class="s-${c}" data-t="${esc(label)}"></div>`;
+    }
+    html += `<div class="month"><div class="t">${m.toLocaleString('en', {month: 'short', timeZone: 'UTC'})} ${y}</div><div class="g">${g}</div></div>`;
+  }
+  $('cal').innerHTML = html;
+}
+
+const COLS = [['station', 'Station'], ['source', 'Source'], ['done', 'Done'], ['missing', 'Missing'], ['failed', 'Failed'],
+  ['pending', 'Left'], ['bytes', 'Volume']];
+function stations() {
+  $('sthead').innerHTML = COLS.map(([k, n]) => `<th data-k="${k}">${n}${k === sortKey ? (sortDir > 0 ? ' ▲' : ' ▼') : ''}</th>`).join('');
+  const rows = [...data.stations].sort((a, b) => (a[sortKey] > b[sortKey] ? 1 : a[sortKey] < b[sortKey] ? -1 : 0) * sortDir);
+  $('stations').innerHTML = rows.map(s => `<tr data-s="${esc(s.station)}" class="${s.station === pick ? 'sel' : ''}">` +
+    `<td>${esc(s.station)}</td><td>${esc(s.source)}</td><td>${s.done}</td><td>${s.missing}</td><td>${s.failed}</td>` +
+    `<td>${s.pending + s.running}</td><td>${fmtB(s.bytes)}</td></tr>`).join('');
+}
+
+$('pick').onchange = e => { pick = e.target.value; calendar(); stations(); };
+$('sthead').onclick = e => { const k = e.target.dataset.k; if (!k) return; sortDir = k === sortKey ? -sortDir : 1; sortKey = k; stations(); };
+$('stations').onclick = e => { const tr = e.target.closest('tr'); if (!tr) return; pick = pick === tr.dataset.s ? 'all' : tr.dataset.s; render(); };
+document.addEventListener('mouseover', e => {
+  const t = e.target.dataset && e.target.dataset.t, tip = $('tip');
+  if (!t) { tip.style.display = 'none'; return; }
+  tip.textContent = t; tip.style.display = 'block';
+  tip.style.left = Math.min(e.clientX + 12, innerWidth - tip.offsetWidth - 8) + 'px'; tip.style.top = (e.clientY + 14) + 'px';
+});
+
+async function poll() {
+  try { data = await (await fetch('api/state', {cache: 'no-store'})).json(); render(); }
+  catch (e) { $('run').className = 'pill off'; $('run').textContent = 'monitor unreachable'; }
+  setTimeout(poll, 3000);
+}
+poll();
+</script>
+</body>
+</html>
