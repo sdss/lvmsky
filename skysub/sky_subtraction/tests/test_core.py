@@ -235,7 +235,9 @@ def test_cframe_gaia_and_cached_photometry_agree(tmp_path, monkeypatch):
     np.testing.assert_allclose(queried['lvm_flux_plus_sky_g'], 1e-14)
     assert list(queried['n_gaia_sources']) == [1, 0, 0]
     assert info['mode'] == 'aggregate cache'
-    assert tap['mode'] == 'ARI TAP' and tap['cache_miss'] == 'no cache directory'
+    # default service (LVMSKY_GAIA_SERVICE unset): MAST, by cone searches
+    assert tap['mode'] == 'TAP cone searches, matched locally' and tap['cache_miss'] == 'no cache directory'
+    assert tap['service'] == gaia.TAP_SERVICES['mast']
 
 
 def test_observed_total_preserves_sframe_semantics(tmp_path):
