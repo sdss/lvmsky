@@ -62,17 +62,28 @@ def atomic_text(path: Path, text: str) -> None:
     atomic_replace(temporary, path)
 
 
-def scan_sframes(root: Path, progress: Callable[[int], None] | None = None) -> list[Path]:
+# Only canonical DRP names. A release tree can hold other lvmSFrame-* files next to them, e.g.
+# 1.4.0-alpha keeps 1.3.2 copies as lvmSFrame-NNNNNNNN_1.3.2.fits; taking those would add the
+# same exposures twice.
+SFRAME_NAME = re.compile(r"lvmSFrame-\d{8}\.fits(?:\.gz)?")
+
+
+def scan_sframes(
+    root: Path, progress: Callable[[int], None] | None = None, ignored: list[Path] | None = None
+) -> list[Path]:
+    """Return lvmSFrame-NNNNNNNN.fits[.gz] paths; other lvmSFrame-* names go to ``ignored``."""
     if not root.is_dir():
         raise NotADirectoryError(f"SFrame root is not a directory: {root}")
     paths: list[Path] = []
     for directory, directories, filenames in os.walk(root):
         directories.sort()
         for filename in sorted(filenames):
-            if filename.startswith("lvmSFrame-") and filename.endswith((".fits", ".fits.gz")):
+            if SFRAME_NAME.fullmatch(filename):
                 paths.append(Path(directory) / filename)
                 if progress:
                     progress(len(paths))
+            elif filename.startswith("lvmSFrame-") and ignored is not None:
+                ignored.append(Path(directory) / filename)
     return paths
 
 

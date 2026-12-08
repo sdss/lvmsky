@@ -4,6 +4,11 @@
 
 ### Fixed
 
+- Medians scan (2026-12-09): `scan --sframes-root` now lists only canonical `lvmSFrame-NNNNNNNN.fits[.gz]` names.
+  The 1.4.0-alpha tree keeps 1.3.2 copies next to the new files as `lvmSFrame-NNNNNNNN_1.3.2.fits`. The old
+  `lvmSFrame-*.fits` match took both: 44,140 paths for 22,476 exposures, and a stack with most exposures twice.
+  Other `lvmSFrame-*` names are skipped and reported as `ignored_names` / `ignored_example` in the result, and as a
+  warning in the run log.
 - Medians (2026-12-01): SkyE / SkyW fiber rows are now extinction-corrected with their own airmass. lvmdrp
   `apply_fluxcal` (1.3.2 and main) multiplies every FLUX / SKY fiber row by 10^(0.4 k X_sci); only the separate
   SKY_EAST / SKY_WEST model extensions use `SKYEAM` / `SKYWAM`. `build-medians` (median and faint-fiber modes)

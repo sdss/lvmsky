@@ -217,6 +217,7 @@ def scan(
         )
     with _tracked(ctx, "scan") as (work_dir, logger, status):
         destination = (sframe_list or work_dir / "sframes.txt").expanduser().resolve()
+        ignored: list[Path] = []
         with tqdm(
             desc="Scanning", unit="SFrame", disable=ctx.obj["no_progress"], dynamic_ncols=True
         ) as bar:
@@ -229,7 +230,7 @@ def scan(
                     last = count
                     status.write({"discovered": count})
 
-                paths = scan_sframes(sframes_root.expanduser().resolve(), found)
+                paths = scan_sframes(sframes_root.expanduser().resolve(), found, ignored)
             else:
                 paths = [path for _, path in read_manifest(input_list.expanduser().resolve())]
                 bar.update(len(paths))
@@ -242,7 +243,14 @@ def scan(
         if not paths:
             raise RuntimeError("no lvmSFrame files found")
         write_manifest(paths, destination)
-        _complete("scan", {"files": len(paths), "sframe_list": str(destination)}, logger, status)
+        result: dict[str, Any] = {"files": len(paths), "sframe_list": str(destination)}
+        if ignored:
+            result["ignored_names"] = len(ignored)
+            result["ignored_example"] = str(ignored[0])
+            logger.warning(
+                "ignored %d non-canonical lvmSFrame names, e.g. %s", len(ignored), ignored[0]
+            )
+        _complete("scan", result, logger, status)
 
 
 @app.command("fetch-gaia")

@@ -7,6 +7,7 @@ import numpy as np
 from astropy.io import fits
 from astropy.table import Table
 from typer.main import get_command
+from typer.testing import CliRunner
 
 from lvm_medians.cli import app
 from lvm_medians.gaia import cache_status, derive_fiber_table, fetch_gaia
@@ -18,6 +19,7 @@ from lvm_medians.stack import (
     gaia_clean_mask,
     gaia_ratio_clean_mask,
     read_manifest,
+    scan_sframes,
     sky_extinction_factors,
 )
 
@@ -285,3 +287,35 @@ def test_uncalibrated_sframe_is_skipped_without_tap_retries(tmp_path: Path) -> N
         "awaiting_download": 0,
         "failures": 0,
     }
+
+
+def test_scan_takes_only_canonical_sframe_names(tmp_path: Path) -> None:
+    night = tmp_path / "1.4.0-alpha/0011XX/11111/60177"
+    night.mkdir(parents=True)
+    names = [
+        "lvmSFrame-00003469.fits",
+        "lvmSFrame-00003469_1.3.2.fits",
+        "lvmSFrame-00003470.fits.gz",
+        "lvmSFrame-skyml-00003470.fits",
+        "lvmCFrame-00003469.fits",
+    ]
+    for name in names:
+        (night / name).touch()
+    ignored: list[Path] = []
+    paths = scan_sframes(tmp_path, ignored=ignored)
+    assert [path.name for path in paths] == [
+        "lvmSFrame-00003469.fits",
+        "lvmSFrame-00003470.fits.gz",
+    ]
+    assert sorted(path.name for path in ignored) == [
+        "lvmSFrame-00003469_1.3.2.fits",
+        "lvmSFrame-skyml-00003470.fits",
+    ]
+
+    work = tmp_path / "work"
+    arguments = ["--work-dir", str(work), "--no-progress", "scan", "--sframes-root", str(tmp_path)]
+    result = CliRunner().invoke(app, arguments)
+    assert result.exit_code == 0, result.output
+    report = json.loads(result.output[result.output.index("{") :])
+    assert report["files"] == 2 and report["ignored_names"] == 2
+    assert len((work / "sframes.txt").read_text().splitlines()) == 2
