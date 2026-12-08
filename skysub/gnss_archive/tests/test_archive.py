@@ -236,3 +236,19 @@ def test_publish_static_monitor_and_relative_paths(tmp_path, host):
     monitor.publish(root, root / 'monitor')
     state = json.loads((root / 'monitor/api/state').read_text())
     assert state['totals']['done'] == 2 and (root / 'monitor/index.html').read_bytes() == monitor.PAGE.read_bytes()
+
+
+def test_replan_imports_moved_files_and_misses(tmp_path, host):
+    """Files copied into the root from another machine count as done, also over a row marked missing."""
+    root, other = tmp_path / 'root', tmp_path / 'import'
+    archive.plan(root, [60941], station_rows=rows(host)[1:3])
+    with sqlite3.connect(root / archive.DB_NAME) as con:
+        con.execute("UPDATE tasks SET status='missing' WHERE station='BBBB' AND day=60941")
+    (root / 'obs/2025/266').mkdir(parents=True)
+    (root / 'obs/2025/266/bbbb2660.25d.Z').write_bytes(BODY)
+    other.mkdir()
+    (other / 'missing.txt').write_text('obs/2025/266/cccc2660.25d.Z\n')
+    out = archive.plan(root, [60941], reuse=[other], station_rows=rows(host)[1:3])
+    assert out['reused'] == 1 and out['missing_listed'] == 1
+    s = statuses(root)
+    assert s[('BBBB', 60941)][0] == 'done' and s[('CCCC', 60941)][0] == 'missing' and s[('BBBB', 60942)][0] == 'pending'

@@ -125,20 +125,27 @@ def plan(root, nights, reuse=(), station_rows=None):
                     (source, station, day, urlsplit(urls[0]).netloc, rel, '|'.join(urls)),
                 )
                 added += cur.rowcount
-        for t in con.execute("SELECT id, rel FROM tasks WHERE status='pending'").fetchall():
-            found = next((r / a for r in roots for a in aliases(t['rel']) if (r / a).is_file()), None)
-            if found is not None:
-                con.execute(
-                    "UPDATE tasks SET status='done', origin='reused', path=?, bytes=?, finished=? WHERE id=?",
-                    (_stored(found, roots[0]), found.stat().st_size, time.time(), t['id']),
-                )
-                reused += 1
-            elif any(a in missing for a in aliases(t['rel'])):
-                con.execute(
-                    "UPDATE tasks SET status='missing', origin='missing.txt', finished=? WHERE id=?",
-                    (time.time(), t['id']),
-                )
-                known_missing += 1
+    # Look at the disk outside any transaction (a running download keeps writing), then apply in one short one.
+    # A file on disk always wins, also over a row marked missing or failed; missing.txt only fills pending rows.
+    rows = con.execute("SELECT id, rel, status FROM tasks WHERE status IN ('pending', 'missing', 'failed')").fetchall()
+    found_rows, missing_rows = [], []
+    for t in rows:
+        found = next((r / a for r in roots for a in aliases(t['rel']) if (r / a).is_file()), None)
+        if found is not None:
+            found_rows.append((_stored(found, roots[0]), found.stat().st_size, time.time(), t['id']))
+        elif t['status'] == 'pending' and any(a in missing for a in aliases(t['rel'])):
+            missing_rows.append((time.time(), t['id']))
+    with con:
+        con.executemany(
+            "UPDATE tasks SET status='done', origin='reused', path=?, bytes=?, finished=?, error=NULL "
+            "WHERE id=? AND status IN ('pending', 'missing', 'failed')",
+            found_rows,
+        )
+        con.executemany(
+            "UPDATE tasks SET status='missing', origin='missing.txt', finished=? WHERE id=? AND status='pending'",
+            missing_rows,
+        )
+        reused, known_missing = len(found_rows), len(missing_rows)
         con.execute("INSERT OR REPLACE INTO meta VALUES ('planned', ?)", (dt.datetime.now(dt.UTC).isoformat(),))
     total = con.execute('SELECT COUNT(*) FROM tasks').fetchone()[0]
     con.close()
