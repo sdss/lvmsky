@@ -6,16 +6,10 @@
 <title>GNSS archive monitor</title>
 <style>
 :root {
-  --bg: #f6f7f9; --panel: #ffffff; --ink: #1c2330; --muted: #6a7384; --line: #e1e5eb;
-  --done: #2e9e57; --partial: #9fd8a9; --prog: #f2c230; --none: #ffffff; --miss: #a3a9b4; --fail: #d64545;
-  --off: #eef0f3;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #12151b; --panel: #1b2029; --ink: #e5e9f0; --muted: #96a0b2; --line: #2c3340;
-    --done: #3fb468; --partial: #2f6b40; --prog: #d6a91d; --none: #f4f5f7; --miss: #6a7180; --fail: #e05656;
-    --off: #222833;
-  }
+  color-scheme: light;  /* one light theme, also when the OS is in dark mode */
+  --bg: #f3f5f8; --panel: #ffffff; --ink: #111827; --muted: #4b5563; --line: #d5dbe3;
+  --done: #1f9d55; --partial: #a7dcb4; --prog: #f5b800; --none: #ffffff; --miss: #9aa3ae; --fail: #d93c3c;
+  --off: #eef1f5;
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.4 -apple-system, "Segoe UI", Roboto, sans-serif; }
@@ -51,8 +45,8 @@ tbody tr { cursor: pointer; } tbody tr:hover { background: var(--off); } tr.sel 
 .month { width: 128px; }
 .month .t { font-size: 11px; color: var(--muted); margin-bottom: 3px; }
 .month .g { display: grid; grid-template-columns: repeat(7, 16px); gap: 2px; }
-.month .g div { width: 16px; height: 16px; border-radius: 3px; border: 1px solid var(--line); }
-.month .g div.x { background: var(--off); border-color: transparent; }
+.month .g div { width: 16px; height: 16px; border-radius: 3px; border: 1px solid #b9c3cf; }
+.month .g div.x { background: transparent; border: 1px dashed #e1e6ec; }
 .month .g div.e { visibility: hidden; }
 select { font: inherit; padding: 3px 6px; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; }
 .err { font-size: 12px; border-bottom: 1px solid var(--line); padding: 4px 0; word-break: break-word; }
@@ -92,7 +86,7 @@ select { font: inherit; padding: 3px 6px; background: var(--panel); color: var(-
       <span><i class="s-s"></i>partly on disk, rest waiting</span>
       <span><i class="s-d"></i>all files</span><span><i class="s-a"></i>partial (some missing on host)</span>
       <span><i class="s-m"></i>nothing on host</span><span><i class="s-f"></i>failed</span>
-      <span><i style="background:var(--off)"></i>not in the plan</span>
+      <span><i style="background:transparent;border:1px dashed #c9d1db"></i>not in the plan</span>
     </div>
     <div class="cal" id="cal"></div>
   </section>
