@@ -1,5 +1,6 @@
 """gnss_archive against a fake local HTTP host: planning, transitions, missing files, retries, resume after a kill."""
 
+import json
 import os
 import signal
 import sqlite3
@@ -221,3 +222,17 @@ def test_run_only_some_nights(tmp_path, host):
     job.log = lambda m: None
     assert job.run() == {'done': 2, 'pending': 2}
     assert {d for (_, d), (st, _) in statuses(root).items() if st == 'done'} == {60950, 60951}
+
+
+def test_publish_static_monitor_and_relative_paths(tmp_path, host):
+    root = tmp_path / 'root'
+    archive.plan(root, [60941], station_rows=rows(host)[1:2])
+    archive.Archive(root, min_interval=0, fetch=lambda url, part: part.write_bytes(BODY), log=lambda m: None).run()
+    with sqlite3.connect(root / archive.DB_NAME) as con:
+        assert {p for (p,) in con.execute('SELECT path FROM tasks')} == {
+            'obs/2025/266/bbbb2660.25d.Z',
+            'obs/2025/267/bbbb2670.25d.Z',
+        }
+    monitor.publish(root, root / 'monitor')
+    state = json.loads((root / 'monitor/api/state').read_text())
+    assert state['totals']['done'] == 2 and (root / 'monitor/index.html').read_bytes() == monitor.PAGE.read_bytes()

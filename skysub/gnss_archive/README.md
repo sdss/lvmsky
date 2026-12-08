@@ -82,15 +82,25 @@ tmux new -s gnss 'python3 -m skysub.gnss_archive run'      # detach: Ctrl-b d; b
 # or: nohup python3 -m skysub.gnss_archive run > $LVMSKY_GNSS_ARCHIVE/run.log 2>&1 &
 ```
 
-To watch the run from the laptop, forward the port and open http://127.0.0.1:8787:
+With `run --publish DIR` the monitor is also written as static files (`DIR/index.html`, `DIR/api/state`, every
+15 s), so any web server that serves `DIR` shows it without a tunnel. On lumen the archive lives in the web-served
+SAS user area:
+
+```bash
+R=/data/sas/sdsswork/users/u6058164/lvm_gnss_archive
+tmux new -s gnss "python3 -m skysub.gnss_archive run --root $R --publish $R/monitor 2>&1 | tee -a $R/run.log"
+# page: http://lumen.abudhabi.nyu.edu/sas/sdsswork/users/u6058164/lvm_gnss_archive/monitor/
+```
+
+Or forward the live monitor port and open http://127.0.0.1:8787:
 
 ```bash
 ssh -N -L 8787:127.0.0.1:8787 user@server
 ```
 
 After `run` has ended, `serve` shows the final state. `status` works over plain ssh. To continue on another machine,
-copy the whole root including `archive.sqlite` (`rsync -a`). The relative paths stay valid. Rows reused from
-another cache keep that cache's absolute path.
+copy or move the whole root including `archive.sqlite` (`rsync -a`). Paths of files inside the root are stored
+relative to it, so they stay valid. Rows reused from another cache keep that cache's absolute path.
 
 ## Module roles
 

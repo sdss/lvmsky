@@ -91,6 +91,14 @@ def aliases(rel):
     return [rel]
 
 
+def _stored(path, root):
+    """Path as stored in the state: relative inside the root (so the root can move), absolute outside it."""
+    try:
+        return str(path.resolve().relative_to(Path(root).resolve()))
+    except ValueError:
+        return str(path.resolve())
+
+
 def _missing_lists(roots):
     out = set()
     for r in roots:
@@ -122,7 +130,7 @@ def plan(root, nights, reuse=(), station_rows=None):
             if found is not None:
                 con.execute(
                     "UPDATE tasks SET status='done', origin='reused', path=?, bytes=?, finished=? WHERE id=?",
-                    (str(found.resolve()), found.stat().st_size, time.time(), t['id']),
+                    (_stored(found, roots[0]), found.stat().st_size, time.time(), t['id']),
                 )
                 reused += 1
             elif any(a in missing for a in aliases(t['rel'])):
@@ -277,7 +285,7 @@ class Archive:
         if dest.is_file():  # put there by another process or an earlier run: never overwrite
             self._sql(
                 "UPDATE tasks SET status='done', origin='reused', path=?, bytes=?, finished=? WHERE id=?",
-                (str(dest), dest.stat().st_size, time.time(), task['id']),
+                (task['rel'], dest.stat().st_size, time.time(), task['id']),
             )
             return 'done'
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -307,7 +315,7 @@ class Archive:
             self._sql(
                 "UPDATE tasks SET status='done', origin='download', path=?, url=?, bytes=?, finished=?, "
                 'seconds=?, error=NULL, part_url=NULL WHERE id=?',
-                (str(dest), url, size, time.time(), round(time.time() - t0, 2), task['id']),
+                (task['rel'], url, size, time.time(), round(time.time() - t0, 2), task['id']),
             )
             self.host_fails[task['host']] = 0
             return 'done'

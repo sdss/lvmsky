@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import threading
 import time
 from collections import defaultdict
@@ -167,6 +169,28 @@ class _Handler(BaseHTTPRequestHandler):
 
     def log_message(self, *args):
         pass
+
+
+def publish(root, out_dir):
+    """Write the page and its state as static files (out/index.html, out/api/state) for any web server."""
+    out = Path(out_dir)
+    (out / 'api').mkdir(parents=True, exist_ok=True)
+    if not (out / 'index.html').exists() or (out / 'index.html').read_bytes() != PAGE.read_bytes():
+        shutil.copyfile(PAGE, out / 'index.html')
+    tmp = out / 'api' / 'state.tmp'
+    tmp.write_text(json.dumps(snapshot(root)))
+    os.replace(tmp, out / 'api' / 'state')
+
+
+def publish_loop(root, out_dir, stop, every=15.0):
+    while True:
+        try:
+            publish(root, out_dir)
+        except Exception as e:  # noqa: BLE001 - a full disk or a locked DB must not stop the download
+            print(f'publish failed: {e!r}', flush=True)
+        if stop.wait(every):
+            publish(root, out_dir)
+            return
 
 
 def serve(root, host='127.0.0.1', port=8787, background=False):

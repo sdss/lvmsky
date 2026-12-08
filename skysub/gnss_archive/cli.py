@@ -19,6 +19,7 @@ import json
 import os
 import signal
 import sys
+import threading
 import webbrowser
 from pathlib import Path
 
@@ -83,10 +84,16 @@ def cmd_run(a):
         log=lambda m: print(m, flush=True),
         nights=parse_nights(a.nights or []),
     )
+    if a.publish:
+        threading.Thread(target=monitor.publish_loop, args=(a.root, a.publish, job.stop), daemon=True).start()
+        print(f'static monitor: {a.publish}/index.html (updated every 15 s)', flush=True)
     try:
         print(json.dumps(job.run()), flush=True)
     except KeyboardInterrupt:
         print('stopped; run again to continue', flush=True)
+    finally:
+        if a.publish:
+            monitor.publish(a.root, a.publish)
 
 
 def cmd_status(a):
@@ -170,6 +177,9 @@ def build_parser():
     p.add_argument('--min-interval', type=float, default=1.0, help='seconds between request starts per host')
     p.add_argument('--no-monitor', action='store_true', help='do not start the web monitor')
     p.add_argument('--nights', nargs='*', help='only the UT days of these planned nights (e.g. a pilot)')
+    p.add_argument(
+        '--publish', help='also write the monitor as static files to this directory (for a web server), every 15 s'
+    )
     p.set_defaults(func=cmd_run)
     sub.add_parser('status', parents=[common], help='print progress').set_defaults(func=cmd_status)
     sub.add_parser('serve', parents=[common, web], help='web monitor only').set_defaults(func=cmd_serve)
