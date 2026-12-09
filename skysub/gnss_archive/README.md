@@ -124,7 +124,7 @@ cat /etc/ssl/certs/ca-certificates.crt yr1.pem yr.pem > $LVMSKY_GNSS_ARCHIVE/ca-
 | `monitor.py` | `snapshot()` of the state (counts, rates, ETA, calendar codes) and the stdlib HTTP server |
 | `monitor.html` | the single-page monitor (no external resources) |
 | `corpus_nights.csv` | the 869 corpus nights (`night_mjd` of `experiments_external_data_v1/base/all_rows_table.csv`, 18,640 exposures, 2026-12-08), so a server needs no corpus table |
-| `stations.csv` | the 43 stations plus `BRDC` (nav) and `WHU-OSB` (bias): source, position, URL patterns, local path |
+| `stations.csv` | the 60 stations (31 RAMSAC up to 781 km) plus `BRDC` (nav) and `WHU-OSB` (bias): source, position, URL patterns, local path |
 | `tests/test_archive.py` | fake local HTTP host: planning and reuse, done / missing / fallback / retry, failed and retry-failed, resume after `kill`, calendar codes |
 
 The station list is the anonymously reachable set of `experiments_gnss_rays_v1` (lat −45…−15, lon −80…−55, without
