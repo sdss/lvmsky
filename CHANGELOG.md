@@ -4,6 +4,21 @@
 
 ### Added
 
+- `single` / `batch --name-tag TAG` (2026-12-17): final files `lvmSFrame-TAG-<exposure>.fits` (e.g.
+  `skyml-block-oi` for the 1.4.0-alpha run with the [O I] 6300 models); default `skyml-block`, the name used so
+  far. Any TAG is accepted: an existing file is never replaced unless `--on-existing overwrite` is given. A given
+  `--output` no longer has to start with `lvmSFrame-skyml-block-`; it only may not be the input.
+- IONEX UQRG maps fall back to the ESA GSSC mirror (`ftp://gssc.esa.int/gnss/products/ionex/`) when the UPC
+  server does not answer (2026-12-17); its files are byte-identical to UPC's for the two days compared. With it
+  the context of the last 33 1.4.0-alpha drpall exposures (nights 60316, 60350, 61203) was built.
+- Plasma-bubble QA from the context tables (2026-12-17). An exposure of the tables in `LVMSKY_IONO_TABLES`
+  (same time, three pointings within 0.05 deg) takes `BUBBLE` and `ROTISCI` / `ROTISKE` / `ROTISKW` from their
+  stored per-telescope ROTI, so a machine with the tables needs no `roti/` station-day cache for the flag. The
+  stored ROTI uses the field-aligned distance (the ROTI input of the models); the station-day path keeps the
+  isotropic 200 km. On 150 random 1.4.0-alpha rows the two give the same flag for 121; of the other 29, 23 are
+  unknown (-1) from the station days and 0 from the tables (the aligned search finds rays), and 6 are 1 from the
+  tables and 0 from the station days. `SKYML_META.plasma_bubble.source` records `context-table` or
+  `station-days`.
 - [O I] 6300 fallback to the no-field model in SkyML (2026-12-16). The night-field model gives no value for an
   exposure outside the corpus of its stack (about 3,600 of the 21,599 1.4.0-alpha drpall exposures). `single`
   and `batch` now take a second model, `--oi-model-no-field FILE.pkl` (built with `oi-model --no-sky-field`), and

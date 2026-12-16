@@ -138,6 +138,7 @@ OIModel = Annotated[Path | None, typer.Option("--oi-model", exists=True, dir_oka
 OINoField = Annotated[Path | None, typer.Option("--oi-model-no-field", exists=True, dir_okay=False,
                                                help=HELP["oi_model_no_field"], rich_help_panel="Model and Gaia")]
 NoOIModel = Annotated[bool, typer.Option("--no-oi-model", help=HELP["no_oi_model"], rich_help_panel="Model and Gaia")]
+NameTag = Annotated[str | None, typer.Option("--name-tag", help=HELP["name_tag"], rich_help_panel="Final output")]
 NoBubbleQA = Annotated[bool, typer.Option("--no-bubble-qa", help=HELP["no_bubble_qa"],
                                           rich_help_panel="Model and Gaia")]
 IonexDir = Annotated[Path | None, typer.Option("--ionex-dir", file_okay=False, help=HELP["ionex_dir"],
@@ -166,6 +167,13 @@ LogLevel = Annotated[Level, typer.Option("--log-level", case_sensitive=False, he
     "DEBUG: detailed diagnostics; INFO: normal stages; WARNING: attention; "
     "ERROR: execution errors; CRITICAL: fatal application conditions."),
     rich_help_panel="Run control and logging")]
+
+
+def _tag(name_tag):
+    """--name-tag; it is part of a file name, so it holds no path separator."""
+    if name_tag and "/" in name_tag:
+        raise typer.BadParameter(f"--name-tag {name_tag!r}: no '/'")
+    return name_tag or None
 
 
 def _model(values):
@@ -216,7 +224,7 @@ def single(
         rich_help_panel="Input and final output")] = None,
     ensemble: ModelFile = None, gaia_dir: Gaia = None, oi_model: OIModel = None, oi_model_no_field: OINoField = None,
     no_oi_model: NoOIModel = False,
-    no_bubble_qa: NoBubbleQA = False, ionex_dir: IonexDir = None,
+    no_bubble_qa: NoBubbleQA = False, ionex_dir: IonexDir = None, name_tag: NameTag = None,
     seed: Seed = None,
     on_existing: Annotated[Existing, typer.Option(help=(
         "error: destination conflict; skip: verify/reuse a matching product; "
@@ -238,10 +246,10 @@ def single(
         validate_model(model)
         budget = cpu_budget(jobs=jobs, cpus=cpus, cpu_list=cpu_list, strict=False)
         apply_affinity(budget["cpu_ids"])
-        from .planning import exposure_from_file, prepare_exposure
+        from .planning import exposure_from_file, output_name, prepare_exposure
         entry = exposure_from_file(input)
         entry.output = output.expanduser().resolve() if output else entry.input_path.with_name(
-            entry.input_path.name.replace("lvmCFrame-", "lvmSFrame-skyml-block-").removesuffix(".gz"))
+            output_name(entry.expnum, _tag(name_tag)))
         prepare_exposure(entry, model, seed=seed, on_existing=on_existing.value)
     except (ValueError, OSError, KeyError) as error:
         raise typer.BadParameter(str(error)) from error
@@ -328,7 +336,7 @@ def batch(
                          rich_help_panel="Catalogue selection")] = Missing.error,
     ensemble: ModelFile = None, gaia_dir: Gaia = None, oi_model: OIModel = None, oi_model_no_field: OINoField = None,
     no_oi_model: NoOIModel = False,
-    no_bubble_qa: NoBubbleQA = False, ionex_dir: IonexDir = None,
+    no_bubble_qa: NoBubbleQA = False, ionex_dir: IonexDir = None, name_tag: NameTag = None,
     reuse_state_dir: Annotated[Path | None, typer.Option(help=(
         "Advanced: existing snapshots from earlier --keep-preparation runs. Preserve-tree mode expects "
         "DIR/TILEGROUP/TILE/MJD/lvmSFrame-skyml-preparation-00011017.fits; flat mode "
@@ -373,7 +381,8 @@ def batch(
             defer_headers=not dry_run)
         plan_options = dict(output_dir=str(output_dir.expanduser().resolve()), flat_output=not preserve_drp_tree,
                             reuse_state_dir=str(reuse_state_dir.expanduser().resolve()) if reuse_state_dir else None,
-                            on_existing=on_existing.value, missing_input=missing_input.value)
+                            on_existing=on_existing.value, missing_input=missing_input.value,
+                            name_tag=_tag(name_tag))
         make_plan(entries, model, **plan_options, defer=not dry_run)
         if dry_run or log_level == Level.debug:
             typer.echo("Resolved paths: " + str(context))

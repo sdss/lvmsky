@@ -412,3 +412,22 @@ def test_oi_replacement_and_fallback_preserve_other_coefficients(monkeypatch, va
     expected = .2 if not np.isfinite(value) else np.nan if sigma is None else value * np.log(10.) * sigma
     np.testing.assert_allclose(ml.coef_std[1], expected, equal_nan=True)
     assert diagnostics['reliability'][0] == -1
+
+
+def test_bubble_flag_read_from_context_tables(monkeypatch):
+    table = {'obstime_mjd': np.array([60000.1, 60000.2])}
+    roti_table = {}
+    for role, alt in (('sci', 50.0), ('near', 60.0), ('far', 40.0)):
+        table |= {f'{role}_alt': np.array([alt, alt]), f'{role}_ipp_lat': np.array([-30.0, -30.0]),
+                  f'{role}_ipp_lon': np.array([-70.0, -70.0])}
+        roti_table |= {f'{role}_roti_max': np.array([0.2, 1.5 if role == 'far' else 0.1]),
+                       f'{role}_roti_n': np.array([5, 3])}
+    monkeypatch.setattr(pipeline.ionosphere, '_bundled_tables', lambda: table)
+    monkeypatch.setattr(pipeline.roti, 'bundled_table', lambda: roti_table)
+    alt = {'Sci': 50.0, 'SkyE': 60.0, 'SkyW': 40.0}
+    quiet = pipeline._bubble_from_tables(60000.1, alt, 'SkyE', 1.0)
+    assert quiet['source'] == 'context-table' and quiet['bubble'] == 0
+    bubble = pipeline._bubble_from_tables(60000.2, alt, 'SkyE', 1.0)
+    assert bubble['bubble'] == 1 and bubble['telescopes']['SkyW']['roti_max'] == 1.5
+    assert pipeline._bubble_from_tables(60000.2, alt, 'SkyW', 1.0) is None  # near/far pointings do not match
+    assert pipeline._bubble_from_tables(60000.3, alt, 'SkyE', 1.0) is None  # not in the tables

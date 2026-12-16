@@ -155,7 +155,10 @@ pierce point, the RINEX is not yet public, or the QA was disabled (`--no-bubble-
 thresholds, and per-telescope pierce point, max ROTI and sample count. The flag is QA only: the sky model and
 subtraction are unchanged. ROTI comes from public BKG 30 s RINEX of five Chilean and Argentine IGS stations
 (`mlp_predictor.roti`), cached under `skysub/ionosphere_cache/roti/`; an absent keyword in an older product
-means unknown.
+means unknown. An exposure of the context tables (`LVMSKY_IONO_TABLES`; same time, pointings within 0.05 deg)
+takes the stored per-telescope `roti_max` / `roti_n` of the tables instead (field-aligned distance, 200 km,
+10 min: the ROTI input of the models), so no station-day is read; `SKYML_META.plasma_bubble.source` is
+`context-table` or `station-days`.
 
 Median fits ending in `InsufficientProgress` may continue with their finite
 coefficient vector. `MEDFITFL=True` in the primary header identifies this case,

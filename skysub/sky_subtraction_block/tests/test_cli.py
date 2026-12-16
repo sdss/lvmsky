@@ -293,6 +293,16 @@ def test_output_tree_flat_and_missing_policy(catalogue, model, tmp_path):
     assert entries[1].status == "skipped_input"
 
 
+def test_name_tag_in_output_name(catalogue, model, tmp_path):
+    root, _ = catalogue
+    entries, _ = planning.select_exposures(cframe_root=root, expnum=["11017"])
+    planning.make_plan(entries, model, output_dir=tmp_path / "out", name_tag="skyml-block-oi")
+    assert entries[0].output == tmp_path / "out/1029XX/1029016/60325/lvmSFrame-skyml-block-oi-00011017.fits"
+    assert planning.output_name(11017) == "lvmSFrame-skyml-block-00011017.fits"
+    assert planning.output_name(11017, "bla.bla") == "lvmSFrame-bla.bla-00011017.fits"
+
+
+
 def test_preserved_saved_state_uses_unprefixed_tree(catalogue, model, tmp_path, monkeypatch):
     root, _ = catalogue
     entries, _ = planning.select_exposures(cframe_root=root, expnum=["11017"])

@@ -108,8 +108,8 @@ def run(input_path, *, output=None, seed=None, ensemble=None, gaia_dir=None, job
     penalties = (offset_roughness, wave_roughness, slit_roughness, reference_prior)
     if not all(np.isfinite(x) and x>=0 for x in penalties):
         raise ValueError('Regularization strengths must be finite and nonnegative')
-    if output==input_path or not output.name.startswith('lvmSFrame-skyml-block-'):
-        raise ValueError('Use lvmSFrame-skyml-block-* to protect the existing methods and DRP products')
+    if output==input_path:
+        raise ValueError('Output must not be the input')
     if output.exists() and not overwrite:raise FileExistsError(output)
     output.parent.mkdir(parents=True,exist_ok=True)
     prepared=None; seed_path=Path(seed).resolve() if seed else None

@@ -49,20 +49,32 @@ def _mjd(y, mo, d, h=0, mi=0, s=0):
     return (dt.datetime(y, mo, d) - _MJD0).days + (h * 3600 + mi * 60 + s) / 86400.0
 
 
+# The same daily files at the ESA GNSS Science Support Centre (IGS mirror; byte-identical to UPC for the files
+# compared): tried when the UPC server does not answer.
+MIRRORS = {'UQRG': 'ftp://gssc.esa.int/gnss/products/ionex/{y}/{doy:03d}/uqrg{doy:03d}0.{yy}i.Z'}
+
+
 def ionex_file(mjd_day, source, download=True):
-    """Cached path of one source's IONEX file for integer MJD ``mjd_day``, downloading it if missing."""
+    """Cached path of one source's IONEX file for integer MJD ``mjd_day``, downloading it if missing (UPC first,
+    then ``MIRRORS``)."""
     day = _MJD0 + dt.timedelta(days=int(mjd_day))
-    url = SOURCES[source].format(y=day.year, yy=f'{day.year % 100:02d}', doy=day.timetuple().tm_yday,
-                                 yymmdd=day.strftime('%y%m%d'))
-    path = CACHE_DIR / source / url.rsplit('/', 1)[1]
+    fmt = dict(y=day.year, yy=f'{day.year % 100:02d}', doy=day.timetuple().tm_yday, yymmdd=day.strftime('%y%m%d'))
+    urls = [SOURCES[source].format(**fmt)] + ([MIRRORS[source].format(**fmt)] if source in MIRRORS else [])
+    path = CACHE_DIR / source / urls[0].rsplit('/', 1)[1]
     if not path.exists():
         if not download:
             raise FileNotFoundError(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        req = urllib.request.Request(url, headers={'User-Agent': 'lvmsky/1.0'})
-        with urllib.request.urlopen(req, timeout=120) as resp:
-            part = path.with_name(f'.{path.name}.{os.getpid()}.part')  # unique per worker: no shared temp file
-            part.write_bytes(resp.read())
+        for k, url in enumerate(urls):
+            try:
+                req = urllib.request.Request(url, headers={'User-Agent': 'lvmsky/1.0'})
+                with urllib.request.urlopen(req, timeout=120) as resp:
+                    part = path.with_name(f'.{path.name}.{os.getpid()}.part')  # unique per worker
+                    part.write_bytes(resp.read())
+                break
+            except OSError:
+                if k == len(urls) - 1:
+                    raise
         part.replace(path)
     return path
 

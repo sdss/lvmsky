@@ -350,8 +350,8 @@ def prepare_exposure(item, model, *, seed=None, implementation=None, on_existing
     if on_existing not in ("error", "skip", "overwrite"):
         raise ValueError("--on-existing must be error, skip or overwrite")
     item.overwrite = on_existing == "overwrite"
-    if item.output == item.input_path or not item.output.name.startswith("lvmSFrame-skyml-block-"):
-        raise ValueError("Output must use lvmSFrame-skyml-block-* and protect the input")
+    if item.output == item.input_path:
+        raise ValueError("Output must not be the input")
     if item.output.exists() and on_existing == "error":
         raise FileExistsError(f"Output exists: {item.output}; use --on-existing skip or --on-existing overwrite")
     if not item.input_path.is_file():
@@ -410,8 +410,16 @@ def prepare_exposure(item, model, *, seed=None, implementation=None, on_existing
     return item
 
 
+NAME_TAG = "skyml-block"  # default tag of the final file name lvmSFrame-TAG-EXPNUM.fits
+
+
+def output_name(expnum, name_tag=None):
+    """Final file name lvmSFrame-TAG-EXPNUM.fits (TAG default 'skyml-block'; e.g. 'skyml-block-oi')."""
+    return f"lvmSFrame-{name_tag or NAME_TAG}-{int(expnum):08d}.fits"
+
+
 def make_plan(exposures, model, *, output_dir, flat_output=False, reuse_state_dir=None,
-              on_existing="error", missing_input="error", defer=False, implementation=None):
+              on_existing="error", missing_input="error", defer=False, implementation=None, name_tag=None):
     output_dir = Path(output_dir).expanduser().resolve()
     validate_model(model)
     if defer:
@@ -424,7 +432,7 @@ def make_plan(exposures, model, *, output_dir, flat_output=False, reuse_state_di
         if item.status == "skipped_input" or item.deferred:
             continue
         relative = Path() if flat_output else Path(item.tilegroup, str(item.tileid), str(item.mjd))
-        item.output = output_dir / relative / f"lvmSFrame-skyml-block-{item.expnum:08d}.fits"
+        item.output = output_dir / relative / output_name(item.expnum, name_tag)
         if item.output in destinations:
             raise ValueError(f"Multiple exposures map to the same output: {item.output}")
         destinations.add(item.output)
@@ -443,7 +451,7 @@ def make_plan(exposures, model, *, output_dir, flat_output=False, reuse_state_di
             item.version, item.mjd, item.expnum, item.tileid = actual.identity
             item.tilegroup = actual.tilegroup
             relative = Path() if flat_output else Path(item.tilegroup, str(item.tileid), str(item.mjd))
-            item.output = output_dir / relative / f"lvmSFrame-skyml-block-{item.expnum:08d}.fits"
+            item.output = output_dir / relative / output_name(item.expnum, name_tag)
             item.deferred = False
         seed = None
         if reuse_state_dir:

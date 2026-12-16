@@ -32,6 +32,10 @@ HELP = {
         "exposure the --oi-model gives no value for (outside the corpus of its night field); where neither "
         "gives one the ML coefficient is used. Default: the no-field model found as for --oi-model."
     ),
+    "name_tag": (
+        "Tag of the final file name lvmSFrame-TAG-EXPNUM.fits, e.g. --name-tag skyml-block-oi. "
+        "Default: skyml-block. With single it applies when --output is not given."
+    ),
     "no_oi_model": (
         "Do not use the [O I] 6300 models: the line keeps the ML coefficient."
     ),

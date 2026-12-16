@@ -212,7 +212,8 @@ and its models are in the DRP convention and are applied as before.
 Only the tables are needed to build the [O I] model, to train the network and to subtract the sky of exposures
 that are in the stack: copy the table directory to the machine and set `LVMSKY_IONO_TABLES`. The download
 directory is needed by the `context` step, by an exposure that is in no stored corpus (its context is then
-computed), and by the plasma-bubble QA flag (`--no-bubble-qa` skips it). `single` and `batch` also take it as
+computed), and by the plasma-bubble QA flag of such an exposure (`--no-bubble-qa` skips it); an exposure of the
+tables takes the flag from their stored ROTI. `single` and `batch` also take it as
 `--ionex-dir DIR`, so that the command line states every path of a run. The saved model (`<name>.pkl`) and the
 ensemble (`.pt`) are plain files passed by path.
 
@@ -301,7 +302,9 @@ Using them is the default; `--no-oi-model` leaves both out, and a model is left 
 `--ml-model-file FILE.pt`, `--oi-model FILE.pkl` and `--oi-model-no-field FILE.pkl` give the files explicitly;
 they are needed when the model directory holds several ensembles or several models of one kind. The command
 prints the three files it uses. `python -m skysub.sky_subtraction` (the in-fiber method) still takes the files as
-options only.
+options only. `--name-tag TAG` names the final files `lvmSFrame-TAG-<exposure>.fits` (e.g. `--name-tag skyml-block-oi` for
+the run with the [O I] 6300 models); the default is `skyml-block`. Any TAG is accepted; an existing file is
+never replaced unless `--on-existing overwrite` is given.
 
 Per exposure the [O I] 6300 coefficient comes from the first source that gives a value: the night-field model (an
 exposure of its corpus), then the no-field model (any exposure with a valid SkyNear [O I] 6300 and its context),

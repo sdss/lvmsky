@@ -363,10 +363,14 @@ def predict_ifu(ensemble_path, frame, median_fits, oi=None):
     return ml, diagnostics
 
 
-def plasma_bubble_qa(header, settings=SETTINGS, download=True):
+def plasma_bubble_qa(header, settings=SETTINGS, download=True, near=None):
     """GNSS ROTI near each telescope's 285 km pierce point; a QA flag only, the subtraction is unchanged.
 
-    Returns ``mlp_predictor.roti.exposure_flag`` output (``bubble``: 1, 0, or -1 for unknown); never raises.
+    An exposure of the context tables (``LVMSKY_IONO_TABLES``; same time, pointings within 0.05 deg) takes the
+    stored per-telescope ROTI (``roti_max``, ``roti_n``: field-aligned 200 km, 10 min), so no GNSS station-day is
+    read; ``near`` ('SkyE' or 'SkyW') names the near sky telescope of the tables.  Any other exposure is computed
+    from the station-days (``mlp_predictor.roti.exposure_flag``).  Returns ``bubble``: 1, 0, or -1 for unknown,
+    ``source`` 'context-table' or 'station-days'; never raises.
     """
     from astropy import units as u
     from astropy.coordinates import AltAz, EarthLocation, SkyCoord
@@ -374,17 +378,46 @@ def plasma_bubble_qa(header, settings=SETTINGS, download=True):
     try:
         when = Time(str(header['OBSTIME']).strip(), scale='utc')
         site = EarthLocation(lat=ionosphere.LCO_LAT_DEG * u.deg, lon=ionosphere.LCO_LON_DEG * u.deg, height=2380 * u.m)
-        ipp = {}
+        ipp, alt = {}, {}
         for label in TELESCOPES:
             ra, dec = adapter.telescope_coords(header, label)
             aa = SkyCoord(ra * u.deg, dec * u.deg).transform_to(AltAz(obstime=when, location=site))
+            alt[label] = aa.alt.deg
             if aa.alt.deg > 5.0:
                 ipp[label] = ionosphere.pierce_point(aa.alt.deg, aa.az.deg)[:2]
-        return roti.exposure_flag(when.mjd, ipp, settings.roti_bubble_threshold, settings.roti_radius_km,
-                                  settings.roti_window_min, download=download)
+        stored = _bubble_from_tables(when.mjd, alt, near, settings.roti_bubble_threshold) if near else None
+        if stored is not None:
+            return stored
+        out = roti.exposure_flag(when.mjd, ipp, settings.roti_bubble_threshold, settings.roti_radius_km,
+                                 settings.roti_window_min, download=download)
+        return out | {'source': 'station-days'}
     except Exception as error:  # noqa: BLE001 - QA must not stop the subtraction
         LOG.warning('Plasma-bubble QA unavailable: %r', error)
         return {'bubble': -1, 'errors': [repr(error)], 'telescopes': {}}
+
+
+def _bubble_from_tables(mjd, alt, near, threshold, tol_deg=0.05):
+    """``plasma_bubble_qa`` from the stored ROTI of the context tables; None when the exposure is not there."""
+    table = ionosphere._bundled_tables()
+    if table is None or near not in ('SkyE', 'SkyW'):
+        return None
+    times = table['obstime_mjd']
+    row = int(np.argmin(np.abs(times - mjd))) if times.size else -1
+    labels = dict(sci='Sci', near=near, far='SkyW' if near == 'SkyE' else 'SkyE')
+    if row < 0 or abs(times[row] - mjd) > 1e-7 or any(
+            abs(float(table[f'{r}_alt'][row]) - alt[label]) > tol_deg for r, label in labels.items()):
+        return None
+    stored = roti.bundled_table()
+    out = {'source': 'context-table', 'threshold': threshold, 'radius_km': 200.0, 'window_min': 10.0,
+           'aligned': True, 'telescopes': {}}
+    for r, label in labels.items():
+        out['telescopes'][label] = {'roti_max': float(stored[f'{r}_roti_max'][row]),
+                                    'n_samples': int(stored[f'{r}_roti_n'][row]),
+                                    'ipp_lat': float(table[f'{r}_ipp_lat'][row]),
+                                    'ipp_lon': float(table[f'{r}_ipp_lon'][row])}
+    peaks = [v['roti_max'] for v in out['telescopes'].values() if v['n_samples'] > 0]
+    out['bubble'] = -1 if not peaks else int(max(peaks) >= threshold)
+    return out
 
 
 def corrected_coefficients(model, matrices, coefficient, parameters):
@@ -606,7 +639,7 @@ def run(
     extra = rel.RELIABILITY_GAIA_FALLBACK if any(d['fallback'] for d in selection.diagnostics.values()) else 0
     if any(f.fit_status not in ('Solved', 'AlmostSolved') for f in median_fits.results.values()):
         extra |= rel.RELIABILITY_FIT_FAILED
-    bubble = plasma_bubble_qa(frame.header, settings) if bubble_qa else {'bubble': -1, 'disabled': True}
+    bubble = plasma_bubble_qa(frame.header, settings, near=near) if bubble_qa else {'bubble': -1, 'disabled': True}
     if bubble['bubble'] == 1:
         extra |= rel.RELIABILITY_PLASMA_BUBBLE
         LOG.warning('Plasma bubble near the pierce points (GNSS ROTI >= %s TECU/min)', settings.roti_bubble_threshold)
