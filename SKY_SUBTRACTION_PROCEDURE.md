@@ -285,8 +285,8 @@ other exposures continue. A rerun under the same `--name` adds rows. The thermos
 from its own time and pointing (IRI takes the F10.7 of the exposure itself), so they do not depend on which
 exposures of its UT day are computed together.
 
-The [O I] 6300 model with the night field gives a value only for exposures of its own corpus; for the others the
-subtraction keeps the ML coefficient of the line, with or without this step.
+The [O I] 6300 model with the night field gives a value only for exposures of its own corpus; the others get the
+[O I] 6300 model without the night field of the same stack (below), which needs the context of this step.
 
 ```bash
 python -m skysub single /path/lvmCFrame-00047284.fits --gaia-dir /path/gaia/fibers
@@ -294,12 +294,20 @@ python -m skysub batch --mjd 60955 --cpus 8
 ```
 
 `single` and `batch` take the trained files from the standard locations: the ensemble is the only `.pt` of the
-model directory, and the [O I] 6300 model is the one built on the stack of that ensemble (model directory, then
-`skysub/oi6300_models`). Using the [O I] 6300 model is the default; it is left out only with `--no-oi-model` or
-when no such file exists. `--ml-model-file FILE.pt` and `--oi-model FILE.pkl` give the files explicitly, and are
-needed when the model directory holds several ensembles. The command prints the two files it uses.
-`python -m skysub.sky_subtraction` (the in-fiber method) still takes both files as options only. The model's [O I] 6300 then replaces the ensemble
-coefficient of the line.
+model directory, and the two [O I] 6300 models are those built on the stack of that ensemble in its sky-extinction
+convention (record `<name>.json`: `stem`, `sky_extinction`; model directory, then `skysub/oi6300_models`): the
+night-field model (`sky_field` true) and the no-field model (`sky_field` false, built with `--no-sky-field`).
+Using them is the default; `--no-oi-model` leaves both out, and a model is left out when no such file exists.
+`--ml-model-file FILE.pt`, `--oi-model FILE.pkl` and `--oi-model-no-field FILE.pkl` give the files explicitly;
+they are needed when the model directory holds several ensembles or several models of one kind. The command
+prints the three files it uses. `python -m skysub.sky_subtraction` (the in-fiber method) still takes the files as
+options only.
+
+Per exposure the [O I] 6300 coefficient comes from the first source that gives a value: the night-field model (an
+exposure of its corpus), then the no-field model (any exposure with a valid SkyNear [O I] 6300 and its context),
+then the ensemble. A model of the other sky-extinction convention than the ensemble's gives no value, and the
+no-field slot refuses a night-field model. The model's value replaces the ensemble coefficient of the line; the
+product records the source (`OI63SRC` = `oi-model`, `oi-model-nofield` or `skyml`) and the model file (`OI63MOD`).
 
 ## Check the files
 

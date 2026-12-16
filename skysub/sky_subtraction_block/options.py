@@ -23,11 +23,17 @@ HELP = {
     "oi_model": (
         "Saved [O I] 6300 model (.pkl written by `oi-model`, mlp_predictor.oi6300_build). Its Science "
         "[O I] 6300 replaces the ML coefficient of the line and is an input of an ML model trained with it. "
-        "Default: the model of the model directory or skysub/oi6300_models built on the stack of the "
-        "ML model; without such a file the ML coefficient is used. Ignored when saved state is reused."
+        "Default: the night-field model of the model directory or skysub/oi6300_models built on the stack "
+        "of the ML model in its sky-extinction convention; without such a file the ML coefficient is used. "
+        "Ignored when saved state is reused."
+    ),
+    "oi_model_no_field": (
+        "Saved [O I] 6300 model without the night field (.pkl of `oi-model --no-sky-field`), used for an "
+        "exposure the --oi-model gives no value for (outside the corpus of its night field); where neither "
+        "gives one the ML coefficient is used. Default: the no-field model found as for --oi-model."
     ),
     "no_oi_model": (
-        "Do not use the [O I] 6300 model: the line keeps the ML coefficient."
+        "Do not use the [O I] 6300 models: the line keeps the ML coefficient."
     ),
     "no_bubble_qa": (
         "Skip the plasma-bubble QA flag (GNSS ROTI). The flag never changes the sky; computing it downloads "

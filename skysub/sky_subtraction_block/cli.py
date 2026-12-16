@@ -135,6 +135,8 @@ ModelFile = Annotated[Path | None, typer.Option("--ml-model-file", "--ensemble",
 Gaia = Annotated[Path | None, typer.Option("--gaia-dir", help=HELP["gaia_dir"], rich_help_panel="Model and Gaia")]
 OIModel = Annotated[Path | None, typer.Option("--oi-model", exists=True, dir_okay=False, help=HELP["oi_model"],
                                              rich_help_panel="Model and Gaia")]
+OINoField = Annotated[Path | None, typer.Option("--oi-model-no-field", exists=True, dir_okay=False,
+                                               help=HELP["oi_model_no_field"], rich_help_panel="Model and Gaia")]
 NoOIModel = Annotated[bool, typer.Option("--no-oi-model", help=HELP["no_oi_model"], rich_help_panel="Model and Gaia")]
 NoBubbleQA = Annotated[bool, typer.Option("--no-bubble-qa", help=HELP["no_bubble_qa"],
                                           rich_help_panel="Model and Gaia")]
@@ -167,16 +169,18 @@ LogLevel = Annotated[Level, typer.Option("--log-level", case_sensitive=False, he
 
 
 def _model(values):
-    model = {name: values[name] for name in ("ensemble", "gaia_dir", "oi_model", "jobs", *DEFAULTS)}
+    model = {name: values[name] for name in ("ensemble", "gaia_dir", "oi_model", "oi_model_no_field", "jobs",
+                                             *DEFAULTS)}
     _skysub_on_path()
     from mlp_predictor.check import default_models
     try:  # files that are not given come from the standard locations
-        model["ensemble"], model["oi_model"] = default_models(model["ensemble"], model["oi_model"],
-                                                              not values["no_oi_model"])
+        model["ensemble"], model["oi_model"], model["oi_model_no_field"] = default_models(
+            model["ensemble"], model["oi_model"], not values["no_oi_model"], model["oi_model_no_field"])
     except ValueError as error:
         raise typer.BadParameter(str(error)) from error
     typer.echo(f"ML model: {model['ensemble'] or 'none'}; "
-               f"[O I] 6300 model: {model['oi_model'] or 'not used'}", err=True)
+               f"[O I] 6300 model: {model['oi_model'] or 'not used'}; "
+               f"[O I] 6300 no-field model: {model['oi_model_no_field'] or 'not used'}", err=True)
     return model | {"bubble_qa": not values["no_bubble_qa"]}
 
 
@@ -210,7 +214,8 @@ def single(
         "One final FITS file, retaining the lvmSFrame-skyml-block- prefix. Default: beside INPUT, "
         "replace lvmCFrame- with lvmSFrame-skyml-block-; remove trailing .gz. Existing files are protected by default."),
         rich_help_panel="Input and final output")] = None,
-    ensemble: ModelFile = None, gaia_dir: Gaia = None, oi_model: OIModel = None, no_oi_model: NoOIModel = False,
+    ensemble: ModelFile = None, gaia_dir: Gaia = None, oi_model: OIModel = None, oi_model_no_field: OINoField = None,
+    no_oi_model: NoOIModel = False,
     no_bubble_qa: NoBubbleQA = False, ionex_dir: IonexDir = None,
     seed: Seed = None,
     on_existing: Annotated[Existing, typer.Option(help=(
@@ -321,7 +326,8 @@ def batch(
         rich_help_panel="Final output")] = Existing.error,
     missing_input: Annotated[Missing, typer.Option(help="error: stop planning; skip: record unavailable local CFrame and continue.",
                          rich_help_panel="Catalogue selection")] = Missing.error,
-    ensemble: ModelFile = None, gaia_dir: Gaia = None, oi_model: OIModel = None, no_oi_model: NoOIModel = False,
+    ensemble: ModelFile = None, gaia_dir: Gaia = None, oi_model: OIModel = None, oi_model_no_field: OINoField = None,
+    no_oi_model: NoOIModel = False,
     no_bubble_qa: NoBubbleQA = False, ionex_dir: IonexDir = None,
     reuse_state_dir: Annotated[Path | None, typer.Option(help=(
         "Advanced: existing snapshots from earlier --keep-preparation runs. Preserve-tree mode expects "
@@ -414,7 +420,8 @@ One step of the standard workflow, after the medians and their decomposition and
 
 It reads the context tables of the stack (built by `context`; it stops when they are missing), selects the
 training exposures, validates on held-out nights and saves
-`<name>.pkl`, `<name>.json` and `<name>_cv.csv`. Pass the `.pkl` to `single` / `batch` with `--oi-model`.
+`<name>.pkl`, `<name>.json` and `<name>_cv.csv`. Pass the `.pkl` to `single` / `batch` with `--oi-model`; the
+model built with `--no-sky-field` goes to `--oi-model-no-field` and stands in for exposures outside the corpus.
 Everything after `oi-model` goes to `python -m mlp_predictor.oi6300_build`; add `--help` for its options.
 """
 

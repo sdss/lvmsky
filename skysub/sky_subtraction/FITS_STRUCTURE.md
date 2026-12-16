@@ -46,7 +46,7 @@ Example: exposure 59750, 1944 input fibers × 12401 wavelengths; 1754 processed 
 
 | Extension | Type / shape | MiB | Meaning |
 |---|---|---:|---|
-| `PRIMARY` | header; — | 0.000 | Exposure header; SKYMFMT=COEFFICIENTS; internal format SKYMLVER=3; SKYMLREL = the prediction's `sky_decomp.reliability` bits (−1: not evaluated), including `one_arm_fallback` (warning) and `arm_misfit` (error) when a sky arm is unusable. A sky arm is unusable when its median fit carries `misfit` (weighted R² < 0.9) or `moon_glare` (within 15° of a bright Moon and redder than the other arm); `SKYML_META.median_fits[label].failed`, `.r2` and `.reliability` record it. `BUBBLE`, `ROTISCI`, `ROTISKE`, `ROTISKW`: plasma-bubble QA (see below). `IONCTX`, `IONXSRC`: ionospheric context (see below). `OI63SRC`, `OI63R`: dedicated [O I] 6300 model (see below). |
+| `PRIMARY` | header; — | 0.000 | Exposure header; SKYMFMT=COEFFICIENTS; internal format SKYMLVER=3; SKYMLREL = the prediction's `sky_decomp.reliability` bits (−1: not evaluated), including `one_arm_fallback` (warning) and `arm_misfit` (error) when a sky arm is unusable. A sky arm is unusable when its median fit carries `misfit` (weighted R² < 0.9) or `moon_glare` (within 15° of a bright Moon and redder than the other arm); `SKYML_META.median_fits[label].failed`, `.r2` and `.reliability` record it. `BUBBLE`, `ROTISCI`, `ROTISKE`, `ROTISKW`: plasma-bubble QA (see below). `IONCTX`, `IONXSRC`: ionospheric context (see below). `OI63SRC`, `OI63MOD`, `OI63R`: dedicated [O I] 6300 model (see below). |
 | `FLUX` | f4; 1944 × 12401 | 91.964 | Delivered observed minus applied SKY on processed Science and Sky rows. |
 | `IVAR` | f4; 1944 × 12401 | 91.964 | Observed-noise inverse variance; zero on invalid adopted-sky pixels. |
 | `MASK` | uint8; 1944 × 12401 | 22.992 | Input flags plus invalid adopted-sky flags. |
@@ -122,19 +122,27 @@ the run stops with an explanatory error instead of substituting values.
 
 ### Dedicated [O I] 6300 model
 
-With `--oi-model` (a model saved by `mlp_predictor.oi6300_build`) the Science [O I] 6300 is predicted before the
+With `--oi-model` (a model saved by `mlp_predictor.oi6300_build`), and optionally `--oi-model-no-field` (a model
+built without the night field, used where the first gives no value), the Science [O I] 6300 is predicted before the
 ensemble runs, from the decomposition coefficients of the three medians of the exposure and its observing and
 ionospheric context (`mlp_predictor.oi6300_exposure`). The value is offered to the ensemble as an input (columns
 `iono_sqrt_oi6300_model`, `iono_oi6300_model_avail`; read only by an ensemble trained with them), and it replaces the
 ensemble's `ATOM_Or` coefficient in `ML_COEF`, so the rendered and subtracted [O I] 6300/6364 is the model's.
 The coefficient uncertainty becomes the model's test-night scatter, converted to coefficient units to first
-order; it is NaN when that scatter is unavailable, rather than retaining the old ensemble spread. `OI63SRC` is `model` when the replacement was
-made and `ml` when the model gave no value: a sky arm is unusable, the sky-telescope line is not valid, the context
-could not be built, or the model uses the night field and the exposure is not in its corpus. The ensemble
-coefficient is then kept and the run continues. `OI63R` is the model's slant brightness [R], -1 without a value.
-`SKYML_META.oi6300` records the model file and hash, both coefficients (`coef`, `coef_ml`), `applied`, `reason`, the
-number of inputs missing or outside the training range, and which guarded Science lines were used. Both keywords
-are absent when no model was supplied.
+order; it is NaN when that scatter is unavailable, rather than retaining the old ensemble spread. `OI63SRC` is the
+source of the coefficient: `oi-model` when the `--oi-model` model gave it, `oi-model-nofield` when the no-field model
+gave it because the first gave none (typically an exposure outside the corpus of its night field), and `skyml` (the
+SkyML ensemble) when neither
+gave a value. A model gives none when a sky arm is unusable, the sky-telescope line is not valid, the context could
+not be built, the model was built on sky medians of the other extinction convention than the ensemble's, the model
+uses the night field and the exposure is not in its corpus, or (no-field slot only) the model uses the night field.
+The ensemble coefficient is then kept and the run continues. `OI63MOD` is the file name of the model used (absent
+with `skyml`). `OI63R` is that model's slant brightness [R], -1 with `skyml`. `SKYML_META.oi6300` is the record of the
+model used, or of the last one tried when none gave a value: `source` (as `OI63SRC`), the model file and hash,
+both coefficients (`coef`, `coef_ml`), `applied`, `reason`, the number of inputs missing or outside the training
+range, which guarded Science lines were used, and `tried`, a list of `{model, source, reason}` for every model that
+gave no value. Products written before 2026-12-16 have no `source`, `tried` or `OI63MOD`; their `OI63SRC` is
+`model` (now `oi-model`) or `ml` (now `skyml`). The keywords are absent when no model was supplied.
 
 ### Plasma-bubble QA
 

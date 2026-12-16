@@ -29,6 +29,7 @@ SKYSUB = Path(__file__).resolve().parents[1]
 MODEL_DIR = Path(os.environ.get('LVMSKY_MODELS', SKYSUB / 'models'))
 OI_MODEL_DIRS = (MODEL_DIR, SKYSUB / 'oi6300_models')
 OI_DEFAULT = 'oi6300_model_oh_o2_5577_7774_8446_field_ens5'  # the default model of oi6300_build
+OI_DEFAULT_NO_FIELD = 'oi6300_model_oh_o2_5577_7774_8446_ens5'  # its variant without the night field
 
 
 def file_record(paths):
@@ -77,27 +78,56 @@ def _find(given, directories, pattern, stem_of):
     return found, 'standard locations: ' + ', '.join(str(d) for d in directories)
 
 
-def default_models(ensemble=None, oi_model=None, use_oi=True):
-    """The ensemble and the [O I] 6300 model that ``single`` / ``batch`` use: given files, else the standard ones.
+def default_models(ensemble=None, oi_model=None, use_oi=True, oi_no_field=None, sky_extinction=None):
+    """The ensemble and the two [O I] 6300 models that ``single`` / ``batch`` use: given files, else the standard ones.
 
-    Ensemble: the only ``.pt`` of the model directory.  [O I] 6300 model: among the models of ``OI_MODEL_DIRS``
-    built on the stack of the ensemble (its record), the default one, else the only one; None when there is none
-    or with ``use_oi=False``.  Several candidates are an error: the file must then be given.
+    Ensemble: the only ``.pt`` of the model directory.  [O I] 6300 models: among the models of ``OI_MODEL_DIRS``
+    built on the stack of the ensemble (its record) in its sky-extinction convention (``sky_extinction``, read from
+    the ensemble when None), the night-field model (record ``sky_field`` not false) and the no-field model that
+    stands in for it outside its corpus (``sky_field`` false): the default variant of each, else the only one;
+    None when there is none or with ``use_oi=False``.  Several candidates are an error: the file must then be given.
+    Returns ``(ensemble, oi_model, oi_no_field)``.
     """
     if ensemble is None:
         found = sorted(MODEL_DIR.glob('*.pt')) if MODEL_DIR.is_dir() else []
         if len(found) > 1:
             raise ValueError(f'{len(found)} ensembles in {MODEL_DIR}: give one with --ml-model-file')
         ensemble = found[0] if found else None
-    if not use_oi or oi_model is not None or ensemble is None:
-        return ensemble, oi_model if use_oi else None
+    if not use_oi:
+        return ensemble, None, None
+    if ensemble is None or (oi_model is not None and oi_no_field is not None):
+        return ensemble, oi_model, oi_no_field
     stem = _json(f'{ensemble}.corpus.json').get('decomp_stem')
-    found = [f for d in OI_MODEL_DIRS if d.is_dir() for f in sorted(d.glob('*.pkl'))
-             if stem is None or _json(f.with_suffix('.json')).get('stem') == stem]
-    found = [f for f in found if f.stem == OI_DEFAULT] or found
-    if len(found) > 1:
-        raise ValueError(f'{len(found)} [O I] 6300 models fit the ensemble: give one with --oi-model, or --no-oi-model')
-    return ensemble, found[0] if found else None
+    if sky_extinction is None:
+        sky_extinction = _ensemble_convention(ensemble)
+    records = {f: _json(f.with_suffix('.json')) for d in OI_MODEL_DIRS if d.is_dir() for f in sorted(d.glob('*.pkl'))}
+    records = {f: r for f, r in records.items() if (stem is None or r.get('stem') == stem)
+               and (sky_extinction is None or r.get('sky_extinction', 'drp') == sky_extinction)}
+
+    def pick(given, field, default, option):
+        if given is not None:
+            return given
+        found = [f for f, r in records.items() if (r.get('sky_field') is not False) == field]
+        found = [f for f in found if f.stem == default] or found
+        if len(found) > 1:
+            raise ValueError(f'{len(found)} [O I] 6300 models fit the ensemble: give one with {option}, '
+                             'or --no-oi-model')
+        return found[0] if found else None
+
+    oi_model = pick(oi_model, True, OI_DEFAULT, '--oi-model')
+    oi_no_field = pick(oi_no_field, False, OI_DEFAULT_NO_FIELD, '--oi-model-no-field')
+    if oi_model is not None and oi_no_field is not None and Path(oi_model).resolve() == Path(oi_no_field).resolve():
+        oi_no_field = None
+    return ensemble, oi_model, oi_no_field
+
+
+def _ensemble_convention(ensemble):
+    """Sky-extinction convention of a saved ensemble; None when it cannot be read (SkyML checks it again)."""
+    try:
+        from .serialization import saved_sky_extinction
+        return saved_sky_extinction(ensemble)
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _json(path):
@@ -180,6 +210,11 @@ def check(decomp_root, stem, ensemble=None, oi_model=None):  # noqa: C901
         rec = _json(found[0].with_suffix('.json'))
         diff = changed_inputs(rec.get('input_files', {}), present) if rec.get('stem') == stem else None
         lines = [str(found[0])] + [f'also for this stack: {f.name}' for f in found[1:]]
+        no_field = [f for f in _find(None, OI_MODEL_DIRS, '*.pkl', lambda f: _json(f.with_suffix('.json')).get(
+            'stem') == stem and _json(f.with_suffix('.json')).get('sky_field') is False)[0]]
+        lines.append(f'no-field model for exposures outside the corpus: {no_field[0].name}' if no_field else
+                     'no no-field model of this stack: exposures outside its corpus keep the ML [O I] 6300 '
+                     '(python -m skysub oi-model ... --no-sky-field)')
         if diff is None:
             add('oi-model', 'STALE', *lines, f'its record names the stack {rec.get("stem")!r}, not this one',
                 'run: python -m skysub oi-model')

@@ -4,6 +4,18 @@
 
 ### Added
 
+- [O I] 6300 fallback to the no-field model in SkyML (2026-12-16). The night-field model gives no value for an
+  exposure outside the corpus of its stack (about 3,600 of the 21,599 1.4.0-alpha drpall exposures). `single`
+  and `batch` now take a second model, `--oi-model-no-field FILE.pkl` (built with `oi-model --no-sky-field`), and
+  use it where the first gives no value; where neither does, the ensemble coefficient stays as before. Without the
+  options, `mlp_predictor.check.default_models` picks both from the model directory and `skysub/oi6300_models`:
+  the models whose record names the stack (`stem`) and the sky-extinction convention (`sky_extinction`) of the
+  ensemble, `sky_field` true and false, default variant first. `--no-oi-model` turns both off; the command prints
+  the files. A model of the other convention gives no value, and the no-field slot refuses a night-field model.
+  The product records `OI63SRC` = `oi-model` / `oi-model-nofield` / `skyml` (before: `model` / `ml`), the new
+  `OI63MOD` (file of the model used) and `SKYML_META.oi6300.source` / `.tried`. The block fingerprint includes
+  the no-field model file, so products made before with the default models no longer match it under
+  `--on-existing skip`. The in-fiber entry `python -m skysub.sky_subtraction` has the same option.
 - `prepare-context --positions-from-drpall` (2026-12-16): the time and the RA/Dec of the Science, SkyE and SkyW
   telescopes are read from the drpall columns `obstime`, `sci_ra` ... `skyw_dec` instead of the CFrame headers,
   so the context of every exposure of a catalogue can be built on a machine without the CFrames (here: the

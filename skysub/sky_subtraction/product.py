@@ -296,12 +296,16 @@ def set_ionospheric_context(header, triplet):
 
 
 def set_oi6300(header, record):
-    """OI63SRC: origin of the ATOM_Or ([O I] 6300/6364) coefficient, 'model' (dedicated model) or 'ml'; OI63R: the
-    model's slant brightness [R], -1 when it gave none.  Absent when no model was supplied."""
+    """OI63SRC: origin of the ATOM_Or ([O I] 6300/6364) coefficient, 'oi-model' (night-field model),
+    'oi-model-nofield' (no-field model standing in for it) or 'skyml' (SkyML ensemble); OI63MOD: file name of the
+    model used; OI63R: its slant brightness [R], -1 when none gave a value.  Absent when no model was supplied."""
     if record is None:
         return
-    header['OI63SRC'] = ('model' if record.get('applied') else 'ml', '[O I] 6300 coefficient: dedicated model or ML')
-    value = record.get('log10_rayleigh', float('nan'))
+    source = record.get('source', 'oi-model') if record.get('applied') else 'skyml'
+    header['OI63SRC'] = (source, '[O I] 6300 coef: oi-model[-nofield] or skyml')
+    if source != 'skyml':
+        header['OI63MOD'] = (Path(record.get('model', '')).name[:68], 'model file')
+    value = record.get('log10_rayleigh', float('nan')) if source != 'skyml' else float('nan')
     header['OI63R'] = (round(10 ** float(value), 3) if np.isfinite(value) else -1.0, 'model [O I] 6300 [R]; -1 none')
 
 

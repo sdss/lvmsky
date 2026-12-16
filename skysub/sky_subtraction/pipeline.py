@@ -214,14 +214,41 @@ def arm_slots(failed):
     return {label: (label if label in good else good[0]) for label in SKY_ARMS}
 
 
-def oi6300_prediction(model_path, frame, median_fits, download=True, sky_extinction='drp'):
-    """Science [O I] 6300 of the exposure from the dedicated model (``mlp_predictor.oi6300``); never raises.
+OI6300_SOURCES = ('oi-model', 'oi-model-nofield')  # OI63SRC of the night-field model and of its no-field fallback
 
-    Inputs: the decomposition coefficients of the three medians of this exposure, its observing and ionospheric
-    context, and (for a model with the night field) the model's corpus table.  Returns a record with ``coef``, the
-    ``ATOM_Or`` coefficient of the Science telescope, NaN with a ``reason`` when the model gives no value.
-    ``sky_extinction`` is the convention of the sky medians of this run; a model built on a stack of the other
-    convention gives no value.
+
+def oi6300_prediction(model_paths, frame, median_fits, download=True, sky_extinction='drp'):
+    """Science [O I] 6300 of the exposure from the dedicated models (``mlp_predictor.oi6300``); never raises.
+
+    ``model_paths``: one saved model, or the night-field model and the no-field model that stands in for it
+    (either may be None).  The first model that gives a value is used and ``source`` names it
+    (``OI6300_SOURCES``); ``tried`` lists the attempts that gave no value.  Without a value the record of the
+    last model is returned with ``source`` 'skyml': the ensemble's coefficient stays.
+    """
+    paths = [model_paths] if isinstance(model_paths, (str, Path)) else list(model_paths)
+    tried = []
+    for path, source in zip(paths, OI6300_SOURCES, strict=False):
+        if not path:
+            continue
+        record = _oi6300_one(path, frame, median_fits, download, sky_extinction, no_field=source != OI6300_SOURCES[0])
+        record['source'] = 'skyml' if record['reason'] else source
+        if not record['reason']:
+            break
+        tried.append(dict(model=record['model'], source=source, reason=record['reason']))
+    record['tried'] = tried
+    if record['reason']:
+        LOG.warning('[O I] 6300 model gives no value, the ML coefficient is kept: %s',
+                    '; '.join(t['reason'] for t in tried))
+    elif tried:
+        LOG.info('[O I] 6300 from the no-field model %s: %s', record['model'], tried[0]['reason'])
+    return record
+
+
+def _oi6300_one(model_path, frame, median_fits, download, sky_extinction, no_field):
+    """One model's record (``oi6300_prediction``): ``coef``, the ``ATOM_Or`` coefficient of the Science telescope,
+    NaN with a ``reason`` when the model gives no value.  ``sky_extinction`` is the convention of the sky medians
+    of this run; a model built on a stack of the other convention gives no value, and so does a night-field model
+    in the place of the no-field one (``no_field``).
     """
     record = dict(model=str(Path(model_path).resolve()), coef=float('nan'), applied=False, reason='')
     try:
@@ -231,6 +258,8 @@ def oi6300_prediction(model_path, frame, median_fits, download=True, sky_extinct
         trained = model.meta.get('sky_extinction', 'drp')
         if trained != sky_extinction:
             raise ValueError(f'model was built on {trained!r} sky medians, the ensemble on {sky_extinction!r}')
+        if no_field and model.sky_field:
+            raise ValueError('the fallback [O I] 6300 model uses the night field; a no-field model is required')
         header, labels = frame.header, median_fits.labels
         arms = dict(sci=labels['sci'], near=labels['sky1'], far=labels['sky2'])
         out = oi6300_exposure.predict(
@@ -263,8 +292,6 @@ def oi6300_prediction(model_path, frame, median_fits, download=True, sky_extinct
             )
     except Exception as error:  # noqa: BLE001 - the ML coefficient stays in place
         record['reason'] = repr(error)
-    if record['reason']:
-        LOG.warning('[O I] 6300 model gives no value, the ML coefficient is kept: %s', record['reason'])
     return record
 
 
@@ -527,6 +554,7 @@ def run(
     hash_input=True,
     bubble_qa=True,
     oi_model=None,
+    oi_model_no_field=None,
 ):
     """Process one lvmCFrame and publish ``lvmSFrame-skyml-<exposure>.fits``; returns its path.
 
@@ -539,6 +567,8 @@ def run(
     ``oi_model`` is a saved ``OI6300Model`` (``mlp_predictor.oi6300_build``): its Science [O I] 6300 replaces the
     ensemble's ``ATOM_Or`` coefficient wherever the model gives a value, and is an input of an ensemble trained
     with it.  Its ionospheric context downloads IONEX maps and GNSS station-days that are not cached.
+    ``oi_model_no_field`` is the no-field model used where ``oi_model`` gives no value (an exposure outside the
+    corpus of its night field); where neither gives one the ensemble's coefficient stays.
 
     Workers are forked after the ML ensemble is released. Callers outside the CLI should
     limit native threads (OPENBLAS/OMP/MKL_NUM_THREADS=1) before importing numpy.
@@ -570,7 +600,8 @@ def run(
     labels = dict(sci='Sci', sky1=near, sky2=far)
     median_fits = adapter.fit_medians(stack, {kind: median_references[label] for kind, label in labels.items()}, labels)
     LOG.info('Predicting one Science IFU coefficient vector')
-    oi = oi6300_prediction(oi_model, frame, median_fits, sky_extinction=sky_extinction) if oi_model else None
+    oi = (oi6300_prediction((oi_model, oi_model_no_field), frame, median_fits, sky_extinction=sky_extinction)
+          if oi_model or oi_model_no_field else None)
     ml, prediction_diagnostics = predict_ifu(ensemble_path, frame, median_fits, oi)
     extra = rel.RELIABILITY_GAIA_FALLBACK if any(d['fallback'] for d in selection.diagnostics.values()) else 0
     if any(f.fit_status not in ('Solved', 'AlmostSolved') for f in median_fits.results.values()):

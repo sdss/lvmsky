@@ -324,15 +324,60 @@ def test_oi6300_header_and_step_that_never_raises():
 
     header = fits.Header()
     set_oi6300(header, dict(applied=True, log10_rayleigh=2.0))
-    assert header['OI63SRC'] == 'model' and header['OI63R'] == pytest.approx(100.0)
+    assert header['OI63SRC'] == 'oi-model' and header['OI63R'] == pytest.approx(100.0)
     set_oi6300(header := fits.Header(), dict(applied=False, reason='no value'))
-    assert header['OI63SRC'] == 'ml' and header['OI63R'] == -1
+    assert header['OI63SRC'] == 'skyml' and header['OI63R'] == -1
     set_oi6300(header := fits.Header(), None)
     assert 'OI63SRC' not in header  # no model supplied
     record = oi6300_prediction('missing.pkl', None, SimpleNamespace(failed_arms=['SkyE']))
     assert not record['applied'] and np.isnan(record['coef']) and 'SkyE' in record['reason']
     record = oi6300_prediction('missing.pkl', None, SimpleNamespace(failed_arms=[]))
     assert not record['applied'] and 'FileNotFoundError' in record['reason']
+
+
+@pytest.mark.parametrize('expnum,source', [(1, 'oi-model'), (2, 'oi-model-nofield'), (3, 'skyml')])
+def test_oi6300_night_field_model_falls_back_to_no_field_model_then_ensemble(monkeypatch, expnum, source):
+    """Exposure 1 is in the corpus of the night field; 2 is not; 3 has no valid sky [O I] 6300 for either."""
+    from types import SimpleNamespace
+
+    from skysub.sky_subtraction.pipeline import oi6300_prediction
+    from skysub.sky_subtraction.product import set_oi6300
+
+    def load(path):
+        field = 'field' in Path(path).name
+        meta = dict(sky_extinction='drp' if 'drp' in Path(path).name else 'own', name=Path(path).stem)
+        return SimpleNamespace(sky_field=field, meta=meta)
+
+    def predict(model, expnum, **_):
+        value = {1: 2.0, 2: np.nan if model.sky_field else 1.5, 3: np.nan}[expnum[0]]
+        return dict(coef=[10 ** value / 7.0], log10_R=[value], out_of_range=[0], missing=[0],
+                    in_corpus=[model.sky_field and expnum[0] == 1], lines_used={})
+
+    monkeypatch.setattr(pipeline.oi6300.OI6300Model, 'load', staticmethod(load))
+    monkeypatch.setattr(pipeline.oi6300_exposure, 'predict', predict)
+    monkeypatch.setattr(pipeline.adapter, 'telescope_coords', lambda *a: (40., -30.))
+    monkeypatch.setattr(pipeline, 'sha256', lambda path: 'hash')
+    medians = SimpleNamespace(failed_arms=[], labels=dict(sci='Sci', sky1='SkyE', sky2='SkyW'),
+                              science_model=SimpleNamespace(design_names=['ATOM_Or']),
+                              results={k: SimpleNamespace(coef=np.ones(1)) for k in pipeline.TELESCOPES})
+    frame = SimpleNamespace(header=dict(OBSTIME='2024-04-09T02:00:00', EXPOSURE=expnum))
+    record = oi6300_prediction(('m_field.pkl', 'm.pkl'), frame, medians, download=False, sky_extinction='own')
+    record['applied'] = np.isfinite(record['coef'])  # as predict_ifu sets it
+    assert record['source'] == source
+    assert len(record['tried']) == {'oi-model': 0, 'oi-model-nofield': 1, 'skyml': 2}[source]
+    set_oi6300(header := fits.Header(), record)
+    assert header['OI63SRC'] == source
+    assert header.get('OI63MOD') == {'oi-model': 'm_field.pkl', 'oi-model-nofield': 'm.pkl', 'skyml': None}[source]
+    assert header['OI63R'] == pytest.approx({'oi-model': 100.0, 'oi-model-nofield': 31.623, 'skyml': -1}[source])
+    if source == 'oi-model-nofield':
+        assert 'not in the corpus' in record['tried'][0]['reason']
+    # A fallback model of the other convention, or one with the night field, is refused like the main model.
+    for fallback, reason in (('m_drp.pkl', "'drp' sky medians"), ('m2_field.pkl', 'uses the night field')):
+        record = oi6300_prediction(('m_field.pkl', fallback), frame, medians, download=False, sky_extinction='own')
+        if source == 'oi-model':
+            assert record['source'] == 'oi-model'
+        else:
+            assert record['source'] == 'skyml' and reason in record['reason']
 
 
 @pytest.mark.parametrize('value,sigma', [(20., .01), (20., None), (20., 0.), (np.nan, .01)])

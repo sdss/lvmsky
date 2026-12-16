@@ -22,6 +22,8 @@ def main():
     parser.add_argument('--survey-only', action='store_true', help='Use survey R/Z for the validation baseline')
     parser.add_argument('--oi-model', help='Saved [O I] 6300 model (.pkl of mlp_predictor.oi6300_build); '
                         'its value replaces the ensemble coefficient of the line')
+    parser.add_argument('--oi-model-no-field', help='[O I] 6300 model without the night field, used where '
+                        '--oi-model gives no value (exposure outside its corpus)')
     parser.add_argument('--no-bubble-qa', action='store_true', help='Skip the GNSS ROTI plasma-bubble QA flag')
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
@@ -37,6 +39,7 @@ def main():
         survey_only=args.survey_only,
         bubble_qa=not args.no_bubble_qa,
         oi_model=args.oi_model,
+        oi_model_no_field=args.oi_model_no_field,
     )
     logging.getLogger(__name__).info('Published %s', output)
 

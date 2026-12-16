@@ -7,9 +7,9 @@ change. The same text is kept in the repository (`skysub/mlp_predictor/OI6300_MO
 `OI 6300 Science Model`. The studies that led to the model are indexed in `skysub/EXPERIMENTS_CHANGELOG.md`
 (`experiments_ionospheric_oi_model`, `experiments_external_data_v1`, `experiments_dither_repeat_limits_v1`).
 
-Status (2026-11-28): trained and validated on the knox DRP 1.3.2 median stacks. SkyML reads it with `--oi-model`
-(section 6): the model's [O I] 6300 goes into the subtracted sky. No sky-transfer ensemble has been trained with the
-model's value as an input yet.
+Status (2026-11-29): trained and validated on the knox DRP 1.3.2 median stacks. `python -m skysub single` / `batch`
+apply it by default (section 6): the model's [O I] 6300 goes into the subtracted sky. No sky-transfer ensemble has
+been trained with the model's value as an input yet.
 
 | File (under `skysub/`) | Role |
 |---|---|
@@ -32,7 +32,7 @@ model's value as an input yet.
 | `I_sci` | slant [O I] 6300 brightness of the Science telescope [R]. `I = K c`, `c` = decomposition coefficient `ATOM_Or`, `K` = 1.298 R per unit coefficient |
 | `z_near`, `z_far` | zenith brightness of SkyNear and SkyFar, `K c / V` |
 | `V` | van Rhijn factor of a thin layer at 285 km |
-| `a` | one scalar fitted on the training rows. The fit gives `a` = 1.00: SkyNear alone, rescaled to the Science line of sight. A telescope of zero weight is not read |
+| `a` | one scalar fitted on the training rows. The fit gives `a` = 1.00 (unconstrained optimum 1.02, so not an edge of the allowed range): the base term is SkyNear alone, rescaled to the Science line of sight, and SkyFar [O I] 6300 is not read in this term. SkyFar still enters `delta(x)` (its line amplitudes and the SkyFar-SkyNear differences) and the night field |
 | `delta(x)` | learned correction: gradient boosting with absolute loss (scikit-learn `HistGradientBoostingRegressor`, 400 trees of at most 15 leaves, learning rate 0.03; `oi6300.HGB`), averaged over an ensemble of 5 models, each trained without one random group of nights |
 
 The first three terms are the measurement of SkyNear moved to the Science direction by geometry alone. This alone
@@ -249,9 +249,11 @@ Scatter (1.4826 MAD) of log10 I_observed - log10 I_predicted on test nights, in 
 | no Science lines, no field | no Science-spectrum input, no night field | 0.0083 | 1.9 | 0.0078-0.0089 | 0.0176 | 0.0083 |
 | SkyNear rescaled, no correction | SkyNear [O I] 6300 and the van Rhijn factors | 0.0123 | 2.9 | | | |
 
-- **Reference for the measurement itself.** Repeat observations of the same LMC/SMC tiles give a scatter of the
-  Science/SkyNear [O I] 6300 ratio of about 0.003 dex (`experiments_dither_repeat_limits_v1`). It is an empirical
-  repeatability of this ratio, with contributions of both telescopes; the model cannot be expected to do better.
+- **Reference for the measurement itself.** Within one night, consecutive exposures of the same field repeat the
+  Science/SkyNear [O I] 6300 ratio to about 0.003 dex. Between nights (same LMC/SMC tile and sky field, 46 pairs,
+  `experiments_dither_repeat_limits_v1`) the scatter is 6.3-6.6 mdex: a Science/SkyNear scale term of about 5 mdex
+  per night, shared by OH and [O I], adds to it. A model without Science lines therefore cannot be expected to do
+  better than about 0.006 dex; this is the target the user set on 2026-11-27 (not 0.003 dex).
 - **Uncertainty of the scatter.** The 95% interval comes from 1,000 resamplings of the test nights with the predictions fixed; it does not include the uncertainty of the model choice.
 - **Tails.** The robust scatter describes the core. Default model: 90%, 95% and 99% of the rows are within 0.016, 0.025 and 0.062 dex; 1.7% are beyond 0.05 dex. The RMS (0.0155 dex) is set by these tails.
 
@@ -376,9 +378,20 @@ When the meaning of an input changes, raise `oi6300.INPUTS_VERSION` and rebuild.
 ### In SkyML
 
 ```bash
-python -m skysub.sky_subtraction CFRAME --ensemble ENSEMBLE.pt --oi-model oi6300_models/<name>.pkl
-python -m skysub.sky_subtraction_block.cli batch ... --ml-model-file ENSEMBLE.pt --oi-model oi6300_models/<name>.pkl
+python -m skysub single /path/lvmCFrame-00047284.fits --gaia-dir /path/gaia/fibers
+python -m skysub batch --mjd 60955 --cpus 8
+python -m skysub.sky_subtraction CFRAME --ensemble ENSEMBLE.pt --oi-model oi6300_models/<name>.pkl  # in-fiber method
 ```
+
+`single` and `batch` apply two models by default (`--no-oi-model` turns both off): the night-field model and,
+for an exposure it gives no value for, the no-field model of the same stack (built with `--no-sky-field`). They
+take the only `.pt` of the model directory (`LVMSKY_MODELS`, default `skysub/models`) and, among the [O I] 6300
+models of the model directory and then `skysub/oi6300_models` whose record (`<name>.json`) names the stack of that
+ensemble (`stem`) and its sky-extinction convention (`sky_extinction`, `drp` when absent), the one with
+`sky_field` true and the one with `sky_field` false; of several, the default variant (`OI_DEFAULT`,
+`OI_DEFAULT_NO_FIELD` in `mlp_predictor/check.py`), else the file must be given. `--ml-model-file`, `--oi-model`
+and `--oi-model-no-field` give files explicitly. The command prints the three files it uses. The in-fiber method
+takes the files as options only (`--ensemble`, `--oi-model`, `--oi-model-no-field`).
 
 The model runs as a preparatory step, after the three medians of the exposure are decomposed and before the
 sky-transfer ensemble (`sky_subtraction.pipeline.oi6300_prediction`, `mlp_predictor/oi6300_exposure.py`):
@@ -397,11 +410,15 @@ sky-transfer ensemble (`sky_subtraction.pipeline.oi6300_prediction`, `mlp_predic
 4. The value is also offered to the ensemble as an input (next subsection); an ensemble trained without it ignores
    it.
 
-The model gives no value, the ensemble coefficient is kept and the run continues when: a sky telescope is
-unusable; the sky-telescope [O I] 6300 is not valid; the context cannot be built (maps not yet public, HWM14 not
-built); or the model uses the night field and the exposure is not in its corpus. For exposures outside the corpus
-use a model built with `--no-sky-field`. The product records which case applied (`OI63SRC`, `OI63R`,
-`SKYML_META.oi6300`; `sky_subtraction/FITS_STRUCTURE.md`).
+A model gives no value when: a sky telescope is unusable; the sky-telescope [O I] 6300 is not valid; the context
+cannot be built (maps not yet public, HWM14 not built); the model was built on sky medians of the other
+extinction convention than the ensemble's; or the model uses the night field and the exposure is not in its
+corpus. The models are then tried in order: night-field model, no-field model (refused if it uses the night
+field), ensemble coefficient; the run always continues. So an exposure outside the stack of the night-field model
+gets the no-field model, and the ensemble coefficient stays only where neither gives a value. The product records
+which source was used (`OI63SRC` = `oi-model`, `oi-model-nofield` or `skyml`), the file of the model used (`OI63MOD`), its
+brightness (`OI63R`) and every attempt without a value (`SKYML_META.oi6300.tried`;
+`sky_subtraction/FITS_STRUCTURE.md`).
 
 Check on the knox corpus: computed context differs from the stored one by up to 1-2% in the thermosphere columns
 (300 exposures), and for 360 exposures it gave the prediction of the build table within 0.0001 dex for 95% of them
@@ -460,7 +477,9 @@ have no valid SkyNear [O I] 6300.
 ## 7. Limits
 
 - **Post-processing only.** The default model needs every exposure of the night (night field). In SkyML the field
-  comes from the model's corpus table, so the default model serves only exposures of the stack it was built on.
+  comes from the model's corpus table, so the default model serves only exposures of the stack it was built on;
+  the others get the no-field model of the same stack (`OI63SRC=oi-model-nofield`, test-night scatter 0.00625 dex
+  against 0.00558 dex on the 1.4.0-alpha stack).
 - **Where it is validated.** Clean rows of LMC+SMC and gas-poor fields. In fields with gas the target itself holds
   nebular [O I], so the accuracy there cannot be measured this way.
 - **The clean cut reads the Science spectrum** (its fibre count, the EW and validity of its lines, its Halpha), so
@@ -471,16 +490,42 @@ have no valid SkyNear [O I] 6300.
   choice, not tuned. Injection tests change coefficients; they do not test the decomposition of a real nebular
   spectrum.
 - **Night without a field** (fewer than 3 usable samples): the field inputs are missing and the model falls back on
-  its other inputs; this case is not scored separately.
+  its other inputs; this case is not scored separately. A breakdown by exposures per night exists from the
+  2026-11-26 study (48-feature set, sigma without / with field, dex): 1-4 exposures 0.0082 / 0.0079; 5-9
+  0.0097 / 0.0098; 10-19 0.0084 / 0.0073; 20-29 0.0090 / 0.0077; 30-44 0.0069 / 0.0062. Short nights (< 10
+  exposures) are 17% of nights (144/839) but 5.6% of test rows. The field's own GP uncertainty (about 0.039 dex)
+  is nearly constant, so it is useless as a weight; `field_n_1h` was added instead.
+- **Season.** The residual scatter changes with season, from 0.0059 dex (August) to 0.0117 dex (January), while
+  the monthly median bias stays within +-1.3 mdex. Seasonal inputs do not help (annual phase -0.06 +- 0.12 mdex,
+  6- and 4-month harmonics +0.04 +- 0.07 mdex); a seasonal mean field for short nights was declined by the user.
+- **OH/O2 inside the model: open design question.** User principle (2026-11-27): the model must not learn to
+  correct calibration or reduction errors. The repeat-observation study showed that the OH/O2 Science lines
+  mainly correct the Science/SkyNear scale of the telescope, not the ionosphere. An explicit per-exposure grey
+  factor from OH, applied before the model, was proposed as the alternative; not decided. The default model still
+  has OH/O2 inside `delta(x)`.
+- **Tied to the decomposition scale.** The output is in `ATOM_Or` units of the decomposition it was trained on. If
+  the decomposition method or the line-template normalisation changes, an old model silently returns coefficients
+  on the old scale; `INPUTS_VERSION` and the corpus check do not catch this.
+- **Inputs out of range.** `inputs_out_of_range = 10` was reported for exposures 14771 and 47284; which inputs,
+  and why, was not examined.
 - **Model selection.** The inputs, the Science lines and the field were chosen with these same nights; that adds
   an optimism the scores do not include.
 - **File format.** The model is a pickle of scikit-learn objects and of this code: load it with the package
-  versions and the checkout recorded in `meta`.
+  versions and the checkout recorded in `meta`. It needs scikit-learn (1.9.1 for exact compatibility), scipy,
+  numpy and `mlp_predictor`, not lightgbm (checked 2026-11-30).
 - **ROTI cache.** `roti.py` keeps navigation files and reduced station days that were downloaded before its
   incomplete-file fix; on this machine they were refetched by hand. A fresh machine is not affected.
 - **SkyML.** Exposure 47284 (DRP 1.3.2) was checked with the no-field model and, on 2026-11-28, through the
   standard block `cli single` on macOS with the night-field model. The latter writes `ATOM_Or=145.350874`
   instead of the ensemble's `143.845123`, with `OI63SRC=model` and valid FITS checksums. The no-field value
   agrees with the corpus prediction within 0.0004 dex. The effect on spectra across a sample has not been measured.
+  No clean A/B exists yet: the 2026-11-28 ds9 comparison of 47284 differs also in the ensemble and in 10 days of
+  code; a block run with the same ensemble and `--no-oi-model` would isolate the model.
 - **Ensemble input.** No ensemble has been trained with the model's value as an input; its benefit is not measured.
 - Not checked on single-fibre spectra.
+- **Follow-ups proposed, not done (2026-11-27).** (1) Atmospheric 6300 in two halves of the Science IFU: noise
+  without common calibration, structure on the 2-3 km scale. (2) The 6300/6364 ratio with untied lines as a pure
+  noise estimate. (3) A hierarchical fit (constant per tile plus atmosphere) for blended-line fields outside the
+  Clouds. (4) A science metric of the subtraction: slope of recovered nebular [O I] against atmospheric
+  brightness (leakage fraction). The Galactic foreground [O I] on the Clouds was estimated at about 0.05 R
+  (0.1-0.4 mdex) from memory, not measured.
