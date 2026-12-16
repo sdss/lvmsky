@@ -11,7 +11,14 @@ from astropy import units as u
 from astropy.io import fits
 from astropy.table import Table
 
-from skysub.medians_computation.src.lvm_medians.stack import FLUX_UNIT, gaia_ratio_clean_mask
+from skysub.medians_computation.src.lvm_medians.stack import (
+    DRP_SKY_AIRMASS_BUG,
+    DRP_SKY_AIRMASS_FIXED,
+    FLUX_UNIT,
+    SkipExposure,
+    gaia_ratio_clean_mask,
+    sky_extinction_factors,
+)
 from skysub.sky_decomp.lsf_reference import BUNDLED_CALIBRATION
 
 from . import decomp_adapter as adapter
@@ -63,7 +70,36 @@ def flux_scale(header):
     return u.Unit(header['BUNIT']).to(FLUX_UNIT)
 
 
-def read_cframe(path):
+def sky_row_factors(header, slit, wave, sky_extinction):
+    """Per-row factor that brings the SkyE/SkyW rows of a CFrame to the convention of the trained models.
+
+    ``sky_extinction`` is the convention of the median stack the ensemble was trained on (``SKYEXT`` of the
+    stack, ``sky_extinction`` of the ensemble).  ``'drp'``: the rows are used as the DRP wrote them, ``None`` is
+    returned.  ``'own'``: the factor of ``lvm_medians.stack.sky_extinction_factors``, the one ``build-medians``
+    applied to the stack: ``10**(0.4 k (X_own - X_sci))`` on the sky rows of a DRP version with the sky-airmass
+    bug, 1 on Science rows and for a fixed DRP version.
+    """
+    if sky_extinction == 'drp':
+        return None
+    if sky_extinction != 'own':
+        raise ValueError(f"sky_extinction must be 'drp' or 'own', not {sky_extinction!r}")
+    drpver = str(header.get('DRPVER', '')).strip()
+    if drpver not in DRP_SKY_AIRMASS_BUG | DRP_SKY_AIRMASS_FIXED:
+        LOG.warning('DRPVER %r is not verified for the DRP sky-row airmass bug; SkyE/SkyW rows are corrected as '
+                    'for a buggy version (lvm_medians.stack DRP_SKY_AIRMASS_BUG / DRP_SKY_AIRMASS_FIXED)', drpver)
+    telescopes = np.char.strip(np.asarray(slit['telescope']).astype(str))
+    try:
+        return sky_extinction_factors(header, wave, telescopes).astype(float)
+    except SkipExposure as error:  # the medians build skips such an exposure; here it cannot be processed
+        raise ValueError(f'Sky rows cannot be brought to their own airmass: {error}') from error
+
+
+def read_cframe(path, sky_extinction='drp'):
+    """Read an lvmCFrame; with ``sky_extinction='own'`` its SkyE/SkyW rows are moved to their own airmass.
+
+    The factor (``sky_row_factors``) multiplies FLUX and divides IVAR by its square.  Science rows, the
+    wavelength grid, MASK and LSF are unchanged.
+    """
     if not Path(path).name.startswith('lvmCFrame-'):
         raise ValueError('Input must be an lvmCFrame')
     with fits.open(path, memmap=False) as h:
@@ -84,6 +120,9 @@ def read_cframe(path):
         raise ValueError('Spectral arrays, WAVE, and SLITMAP dimensions disagree')
     if len(set(slit['fiberid'])) != len(slit):
         raise ValueError('SLITMAP physical fiber IDs must be unique')
+    factors = sky_row_factors(frame.header, slit, wave, sky_extinction)
+    if factors is not None:
+        frame = frame._replace(flux=frame.flux * factors, ivar=frame.ivar / factors**2)
     return frame
 
 

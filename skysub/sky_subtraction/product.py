@@ -13,7 +13,7 @@ from astropy.table import Table
 
 from skysub.sky_decomp.result_io import build_lsf_hdus
 
-from .io import FLUX_UNIT, flux_scale
+from .io import FLUX_UNIT, flux_scale, sky_row_factors
 from .rendering import FAMILIES, fwhm_grid
 
 FORMAT_VERSION = 3
@@ -126,6 +126,7 @@ class ProductInputs:
     # Sky fibers subtracted with their telescope model
     arm_rows: np.ndarray = field(default_factory=lambda: np.empty(0, int))
     arm_states: list = field(default_factory=list)  # LSF state used for each of ``arm_rows``
+    sky_extinction: str = 'drp'  # convention of the SkyE/SkyW rows: io.sky_row_factors
 
 
 def _frame_hdus(input_path, inputs):
@@ -136,6 +137,11 @@ def _frame_hdus(input_path, inputs):
     product['IVAR'].data /= scale**2
     product['FLUX'].header['BUNIT'] = str(FLUX_UNIT)
     product['IVAR'].header['BUNIT'] = str(1 / FLUX_UNIT**2)
+    # The same rows as io.read_cframe gave the pipeline: SkyE/SkyW at their own airmass for such an ensemble.
+    factors = sky_row_factors(product[0].header, product['SLITMAP'].data, product['WAVE'].data, inputs.sky_extinction)
+    if factors is not None:
+        product['FLUX'].data *= factors
+        product['IVAR'].data /= factors**2
     sky = inputs.sky
     rows = np.concatenate([inputs.rows, inputs.arm_rows]).astype(int)
     processed = np.isin(np.arange(len(sky)), rows)
@@ -155,6 +161,7 @@ def _frame_hdus(input_path, inputs):
     header['IVARERR'] = 'OBS_ONLY'
     header['COMMENT'] = 'IVAR retains observed variance; sky fitting correlations are not modeled'
     header['SKYMFMT'] = 'COEFFICIENTS'
+    header['SKYEXT'] = (inputs.sky_extinction.upper(), 'SkyE/SkyW rows: extinction at OWN or Science (DRP) airmass')
     header['COMMENT'] = 'SKY_EPI is reconstructed ML ensemble variance, not full sky uncertainty'
     image = fits.ImageHDU(sky, name='SKY')
     image.header['BUNIT'] = str(FLUX_UNIT)

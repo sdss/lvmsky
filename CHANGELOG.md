@@ -2,8 +2,51 @@
 
 ## Unreleased
 
+### Added
+
+- `prepare-context --positions-from-drpall` (2026-12-16): the time and the RA/Dec of the Science, SkyE and SkyW
+  telescopes are read from the drpall columns `obstime`, `sci_ra` ... `skyw_dec` instead of the CFrame headers,
+  so the context of every exposure of a catalogue can be built on a machine without the CFrames (here: the
+  laptop, which has the thermosphere models the server lacks). The exposures are those `batch --all-exposures`
+  selects from the same catalogue, whose CFrame path is the canonical `lvmCFrame-NNNNNNNN.fits`, so the
+  `_1.3.2` copies of the 1.4.0-alpha tree are never involved. Check: the drpall values equal the header values
+  (`OBSTIME`, `SCIRA` ... `SKYWDEC`) exactly for 23 SFrames of 1.4.0-alpha and 6 CFrames of 1.3.2; a test
+  compares the pointings of both sources.
+
 ### Fixed
 
+- Own-airmass sky medians carried through training and SkyML (2026-12-10). Stacks built since 2026-12-01 have
+  their SkyE / SkyW rows at the extinction correction of their own airmass (`SKYEXT = 'OWN'`); the CFrames still
+  have them at the Science airmass. Two places assumed the old convention:
+  - Training normalisation (`mlp_predictor.data.fit_effective_extinction`, `resolve_coef_extinction_k`,
+    `wavelengths.resolve_wavelengths_and_extinction`). The geometry scale divides the airglow coefficients of
+    each telescope by V 10^(-0.4 k_use (X - 1)) with its own airmass. With DRP-convention medians `k_use` is the
+    airglow extinction `k_eff`, fitted from the SkyNear / SkyFar pairs and clipped to [0, k]. With own-airmass
+    medians the pair slope is `k_eff - k` and what is left to remove is `k_eff - k`: the fit adds `k` back, so its
+    table still reports `k_eff`, and the stored exponent is `k_eff - k`, in [-k, 0]. Without this the negative
+    slopes were clipped to 0 and the stellar correction stayed in every coefficient with its own airmass. The
+    convention is read from `SKYEXT` of the stack and saved in the ensemble as `sky_extinction` (`'own'` or
+    `'drp'`; files without the key are `'drp'`).
+  - SkyML application (`sky_subtraction.io.read_cframe`, `sky_row_factors`). For an ensemble with
+    `sky_extinction = 'own'` the SkyE / SkyW rows of the CFrame are multiplied by 10^(0.4 k (X_own - X_sci)) and
+    IVAR divided by its square, with `lvm_medians.stack.sky_extinction_factors`, the function `build-medians`
+    uses (same DRPVER lists, same warning for an unlisted version). Medians, the block LSF fit on Sky fibers,
+    the residual transfer and the reconstruction all read these rows. Science rows are unchanged. The product
+    records the convention as `SKYEXT` (`OWN` / `DRP`) in the primary header and in `SKYML_META`; its FLUX and
+    IVAR of the SkyE / SkyW rows are in that convention. An ensemble of the DRP convention (the deployed knox
+    ensemble) gives the same product as before. The [O I] 6300 model records the convention of its stack and is
+    not applied to medians of the other one.
+  - Checks. Synthetic triplet with a known airglow extinction: both conventions return it and leave no airmass
+    slope in the Science / sky ratio; the old rule on own-airmass medians leaves the predicted slope
+    (`sky_decomp/tests/test_train.py`). Common exposures of the knox 1.3.2 and 1.4.0-alpha decompositions: the
+    SkyNear / SkyFar ratio of the OH coefficients changed by 10^(0.4 k (X_near - X_far)) (slope in units of
+    0.4 k: median 1.00 for the strongest third of the coefficients). CFrames 42157, 19943 and 14414 against
+    their stack rows: the all-fiber median of each sky telescope over the stack row is 1.000-1.001 in the blue
+    with `'own'` and 0.85-1.13 with `'drp'`. No ensemble of the new convention is trained yet, so the full
+    subtraction has not been run with it.
+  - Context tables of two stacks that share exposures must not share one table directory: the lookups take the
+    first row of a time, so the tables of the earlier stack would be read. The 1.4.0-alpha tables are in their
+    own directory (`LVMSKY_IONO_TABLES`).
 - Medians scan (2026-12-09): `scan --sframes-root` now lists only canonical `lvmSFrame-NNNNNNNN.fits[.gz]` names.
   The 1.4.0-alpha tree keeps 1.3.2 copies next to the new files as `lvmSFrame-NNNNNNNN_1.3.2.fits`. The old
   `lvmSFrame-*.fits` match took both: 44,140 paths for 22,476 exposures, and a stack with most exposures twice.

@@ -107,6 +107,11 @@ def save_ensemble(ensemble_artifacts: Mapping[str, Any], out_path: str | Path) -
         # the zodi-ceiling rule is applied against the wrong scale.  Optional:
         # files written before 2026-09-24 were all uncorrected ("none").
         "zodi_correction": str(ensemble_artifacts.get("zodi_correction", "none")),
+        # Extinction convention of the sky medians the ensemble was trained on (stack
+        # SKYEXT): "own" = SkyE/SkyW rows at their own airmass, "drp" = at the Science
+        # airmass, as the DRP leaves them.  SkyML brings the sky rows of a CFrame to the
+        # same convention before the medians.  Files without the key are "drp".
+        "sky_extinction": str(ensemble_artifacts.get("sky_extinction", "drp")),
         # Context-geometry version the model was trained on; see
         # mlp_predictor.data.CTX_GEOMETRY_VERSION.  Files without it are v1.
         "ctx_geometry_version": int(ensemble_artifacts.get("ctx_geometry_version", 1)),
@@ -298,6 +303,7 @@ def load_ensemble(path: str | Path, *, device: str | None = None,
             "moon_down_amp_rule": payload.get("moon_down_amp_rule"),
             "zodi_ceiling_rule":  payload.get("zodi_ceiling_rule"),
             "zodi_correction": str(payload.get("zodi_correction", "none")),
+            "sky_extinction": str(payload.get("sky_extinction", "drp")),
             "coef_upper_bound":   payload["coef_upper_bound"],
             "geom_kwargs":  payload["geom_kwargs"],
             "group_indices":    payload["group_indices"],
@@ -337,8 +343,18 @@ def load_ensemble(path: str | Path, *, device: str | None = None,
         "best_epochs": _best_ep,
         "best_val_losses": _best_vl,
         "zodi_correction": str(payload.get("zodi_correction", "none")),
+        "sky_extinction": str(payload.get("sky_extinction", "drp")),
         "ctx_geometry_version": _geo_v,
     }
 
 
-__all__ = ["save_ensemble", "load_ensemble", "FORMAT_VERSION"]
+def saved_sky_extinction(path: str | Path) -> str:
+    """Extinction convention of the sky medians a saved ensemble was trained on: ``"own"`` or ``"drp"``.
+
+    SkyML needs it before it builds the medians of a CFrame, so it is read without building the models.
+    """
+    payload = torch.load(str(Path(path).expanduser()), map_location="cpu", weights_only=False)
+    return str(payload.get("sky_extinction", "drp"))
+
+
+__all__ = ["save_ensemble", "load_ensemble", "saved_sky_extinction", "FORMAT_VERSION"]

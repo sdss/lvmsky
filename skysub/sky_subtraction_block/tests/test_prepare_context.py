@@ -78,3 +78,22 @@ def test_rows_are_added_to_the_tables_of_a_name_and_read_back(tables, monkeypatc
         ("mjd", "alt_by_role", "az_by_role"), pointing([60000.2, 60000.5], [60.0, 60.0]).values(), strict=True)})
     assert found.tolist() == [True, False]
     assert iono_corpus.stored()["obstime_mjd"].tolist() == [60000.1, 60000.2, 60000.3]
+
+
+def test_drpall_positions_equal_the_cframe_header(tmp_path):
+    from astropy.io import fits
+    from astropy.table import Table
+
+    obstime, values = "2025-10-07T01:07:04.546", (327.5573, -30.2, 315.0, -45.5, 340.1, -10.8)
+    header = fits.Header({"OBSTIME": obstime, "EXPOSURE": 47284})
+    header.update(dict(zip(("SCIRA", "SCIDEC", "SKYERA", "SKYEDEC", "SKYWRA", "SKYWDEC"), values, strict=True)))
+    frame = tmp_path / "lvmCFrame-00047284.fits"
+    fits.PrimaryHDU(header=header).writeto(frame)
+    catalogue = tmp_path / "drpall-test.fits"
+    Table({"expnum": [47284, 47285], "obstime": [obstime, ""],
+           **{c: [v, v] for c, v in zip(step.DRPALL_COLUMNS, values, strict=True)}}).write(catalogue)
+    a, b = step.pointings([frame], workers=1), step.drpall_pointings(catalogue, [47284, 47285])
+    assert b["expnum"].tolist() == [47284] and len(b["unreadable"]) == 1  # 47285 has no time
+    assert a["obstime_mjd"].tolist() == b["obstime_mjd"].tolist()
+    for role in ionosphere.ROLES:
+        assert np.array_equal(a["alt"][role], b["alt"][role]) and np.array_equal(a["az"][role], b["az"][role])

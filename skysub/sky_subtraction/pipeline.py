@@ -214,18 +214,23 @@ def arm_slots(failed):
     return {label: (label if label in good else good[0]) for label in SKY_ARMS}
 
 
-def oi6300_prediction(model_path, frame, median_fits, download=True):
+def oi6300_prediction(model_path, frame, median_fits, download=True, sky_extinction='drp'):
     """Science [O I] 6300 of the exposure from the dedicated model (``mlp_predictor.oi6300``); never raises.
 
     Inputs: the decomposition coefficients of the three medians of this exposure, its observing and ionospheric
     context, and (for a model with the night field) the model's corpus table.  Returns a record with ``coef``, the
     ``ATOM_Or`` coefficient of the Science telescope, NaN with a ``reason`` when the model gives no value.
+    ``sky_extinction`` is the convention of the sky medians of this run; a model built on a stack of the other
+    convention gives no value.
     """
     record = dict(model=str(Path(model_path).resolve()), coef=float('nan'), applied=False, reason='')
     try:
         if median_fits.failed_arms:
             raise ValueError(f'sky arm {", ".join(median_fits.failed_arms)} is unusable')
         model = oi6300.OI6300Model.load(model_path)
+        trained = model.meta.get('sky_extinction', 'drp')
+        if trained != sky_extinction:
+            raise ValueError(f'model was built on {trained!r} sky medians, the ensemble on {sky_extinction!r}')
         header, labels = frame.header, median_fits.labels
         arms = dict(sci=labels['sci'], near=labels['sky1'], far=labels['sky2'])
         out = oi6300_exposure.predict(
@@ -544,7 +549,9 @@ def run(
     input_path, output = resolve_paths(input_path, output)
     if jobs < 1:
         raise ValueError('jobs must be positive')
-    frame = read_cframe(input_path)
+    # The sky rows enter in the extinction convention of the medians the ensemble was trained on.
+    sky_extinction = serialization.saved_sky_extinction(ensemble_path)
+    frame = read_cframe(input_path, sky_extinction)
     expnum = int(frame.header['EXPOSURE'])
     calibration = Path(lsf_calibration).resolve() if lsf_calibration else BUNDLED_CALIBRATION
     good_rows = np.flatnonzero((np.asarray(frame.slit['fibstatus']) == 0)
@@ -563,7 +570,7 @@ def run(
     labels = dict(sci='Sci', sky1=near, sky2=far)
     median_fits = adapter.fit_medians(stack, {kind: median_references[label] for kind, label in labels.items()}, labels)
     LOG.info('Predicting one Science IFU coefficient vector')
-    oi = oi6300_prediction(oi_model, frame, median_fits) if oi_model else None
+    oi = oi6300_prediction(oi_model, frame, median_fits, sky_extinction=sky_extinction) if oi_model else None
     ml, prediction_diagnostics = predict_ifu(ensemble_path, frame, median_fits, oi)
     extra = rel.RELIABILITY_GAIA_FALLBACK if any(d['fallback'] for d in selection.diagnostics.values()) else 0
     if any(f.fit_status not in ('Solved', 'AlmostSolved') for f in median_fits.results.values()):
@@ -626,6 +633,7 @@ def run(
         fit_mask=corrections.science_mask,
         arm_rows=arm_rows,
         arm_states=arm_states,
+        sky_extinction=sky_extinction,
     )
     provenance = dict(
         input=str(input_path),
@@ -635,6 +643,12 @@ def run(
         ensemble_sha256=sha256(ensemble_path),
         calibration=str(calibration),
         calibration_manifest=json.loads((calibration / 'manifest.json').read_text()),
+        sky_extinction=dict(
+            convention=sky_extinction,
+            rule="'own': SkyE/SkyW rows of FLUX times 10**(0.4 k (X_own - X_sci)), IVAR over its square, as in "
+            "lvm_medians build-medians; 'drp': rows as in the CFrame. Set by the ensemble.",
+            drpver=str(frame.header.get('DRPVER', '')).strip(),
+        ),
         gaia=gaia.provenance,
         prediction_diagnostics=prediction_diagnostics,
         code_sha256=code_sha256,

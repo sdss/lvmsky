@@ -197,6 +197,18 @@ export LVMSKY_IONO_TABLES=/path/to/ionosphere_tables
 export LVMSKY_IONEX_DIR=/path/to/ionosphere_cache
 ```
 
+Use one table directory per data set. Two stacks with the same exposures (knox 1.3.2 and 1.4.0-alpha) must not
+share one: a lookup takes the first stored row of a time, so the tables of the other stack would be read. Set
+`LVMSKY_IONO_TABLES` for `context`, `oi-model`, `train`, `check`, `single` and `batch` of that data set.
+
+### Extinction convention of the sky medians
+
+A stack built since 2026-12-01 has its SkyE / SkyW rows corrected at their own airmass (`SKYEXT = 'OWN'`; lvmdrp
+uses the Science airmass for them). The convention travels with the files: `train` reads it from the stack and
+saves it in the ensemble, `oi-model` records it in `<name>.json`, and `single` / `batch` bring the Sky rows of
+each CFrame to the convention of the ensemble before the medians. Nothing is set by hand. The knox 1.3.2 stack
+and its models are in the DRP convention and are applied as before.
+
 Only the tables are needed to build the [O I] model, to train the network and to subtract the sky of exposures
 that are in the stack: copy the table directory to the machine and set `LVMSKY_IONO_TABLES`. The download
 directory is needed by the `context` step, by an exposure that is in no stored corpus (its context is then
@@ -253,6 +265,15 @@ It selects the CFrames as `batch` does (paths, `--input-list`, or `--redux-dir` 
   the `context` step. `single` and `batch` read them as they read the tables of the stack. This part needs the
   thermosphere models (`pymsis`, `PyIRI`, HWM14), as `context` does; without them the GNSS part is still done and
   the command reports how many exposures are left.
+
+`--positions-from-drpall` reads the time and the pointings of the exposures from the drpall catalogue instead of
+the CFrame headers, so the step runs where the CFrames are not (for example on a machine with the thermosphere
+models), with the same selection as `batch`:
+
+```bash
+python -m skysub prepare-context --drpall /path/drpall-1.4.0-alpha.fits --redux-dir /path/redux/1.4.0-alpha \
+  --all-exposures --positions-from-drpall --name exposures_1.4.0-alpha --ionex-dir /path/to/ionosphere_cache
+```
 
 `--dry-run` only counts: exposures in the stored tables, exposures that need their context, UT days of GNSS data
 that are missing. An exposure is recognized as the subtraction recognizes it: by the time of `OBSTIME` and the

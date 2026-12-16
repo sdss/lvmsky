@@ -88,9 +88,9 @@ def test_stat_identity_reconstructs_without_hashing(tmp_path, monkeypatch):
     r._observed_input = None
     r.wave = np.arange(4.)
     slit = np.array([(1,)], dtype=[('fiberid', int)])
-    r.h = {'SLITMAP': SimpleNamespace(data=slit)}
+    r.h = {0: SimpleNamespace(header={}), 'SLITMAP': SimpleNamespace(data=slit)}
     frame = SimpleNamespace(slit=slit, wave=r.wave, flux=np.ones((1, 4)), ivar=np.ones((1, 4)), mask=np.zeros((1, 4)))
-    monkeypatch.setattr(reconstruction, 'read_cframe', lambda _: frame)
+    monkeypatch.setattr(reconstruction, 'read_cframe', lambda *_: frame)
     monkeypatch.setattr(reconstruction, '_input_hash', lambda *args: pytest.fail('Unexpected content hash'))
     np.testing.assert_array_equal(r.observed, frame.flux)
     source.write_bytes(b'changed input')

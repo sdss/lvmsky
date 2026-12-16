@@ -314,6 +314,10 @@ def main(argv=None):
     summary = {'name': name, 'created': time.strftime('%Y-%m-%d %H:%M:%S%z'), 'sci_lines': args.sci_lines,
                'sky_field': args.sky_field, 'guard_sigma': args.guard, 'members': args.members,
                'decomp_root': args.decomp_root, 'stem': args.stem,
+               # Extinction convention of the sky medians (stack SKYEXT); SkyML applies the model only to medians
+               # of the same convention.
+               'sky_extinction': 'own' if str(fits.getheader(dcfg.input_fits_flux, 0).get('SKYEXT', '')).strip().upper()
+               == 'OWN' else 'drp',
                'decomp_suffix': dcfg.decomp_suffix, 'corpus': corpus.name, 'corpus_sha256_16': _sha256(corpus),
                'rows': {k: int(v.sum()) for k, v in sets.items()},
                'rows_dropped_for_zero_coordinates': int((~aux['valid_coords']).sum())}

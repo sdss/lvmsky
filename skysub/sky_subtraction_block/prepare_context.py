@@ -61,16 +61,49 @@ def pointings(paths, workers=8, tick=lambda: None):
     Returns ``expnum``, ``obstime_mjd`` and ``alt`` / ``az`` (role -> (n,) [deg], roles sci, near, far) of the
     readable frames with finite coordinates, and ``unreadable``, the paths of the others.
     """
-    from astropy.time import Time
-
-    inference, *_ = _mlp()
     with ThreadPoolExecutor(workers) as pool:
         rows = []
         for row in pool.map(_header, paths):
             rows.append(row)
             tick()
+    return _geometry(rows, [str(p) for p in paths])
+
+
+DRPALL_COLUMNS = ("sci_ra", "sci_dec", "skye_ra", "skye_dec", "skyw_ra", "skyw_dec")
+
+
+def drpall_pointings(catalogue, expnum):
+    """The same as ``pointings`` for the exposures ``expnum``, from the drpall catalogue instead of the CFrames.
+
+    The catalogue columns ``obstime`` and ``sci_ra`` ... ``skyw_dec`` hold the CFrame header values OBSTIME, SCIRA
+    ... SKYWDEC.  An exposure without a time or a finite position is listed in ``unreadable``.
+    """
+    from astropy.table import Table
+
+    table = Table.read(catalogue)
+    columns = {name.lower(): name for name in table.colnames}
+    missing = [c for c in ("expnum", "obstime", *DRPALL_COLUMNS) if c not in columns]
+    if missing:
+        raise ValueError(f"{catalogue} has no column {', '.join(missing)}")
+    at = {int(e): i for i, e in enumerate(table[columns["expnum"]])}
+    rows = []
+    for e in expnum:
+        row = table[at[int(e)]]
+        obstime = row[columns["obstime"]]
+        obstime = "" if np.ma.is_masked(obstime) else (
+            obstime.decode() if isinstance(obstime, bytes) else str(obstime)).strip()
+        position = [np.nan if np.ma.is_masked(row[columns[c]]) else float(row[columns[c]]) for c in DRPALL_COLUMNS]
+        rows.append((obstime, int(e), position))
+    return _geometry(rows, [f"exposure {int(e)} (no time or position in {Path(catalogue).name})" for e in expnum])
+
+
+def _geometry(rows, labels):
+    """Altitude and azimuth of the three telescopes from (OBSTIME, exposure, Sci/SkyE/SkyW RA, Dec) rows."""
+    from astropy.time import Time
+
+    inference, *_ = _mlp()
     good = [i for i, r in enumerate(rows) if r is not None and r[0] and np.isfinite(r[2]).all()]
-    unreadable = [str(p) for i, p in enumerate(paths) if i not in set(good)]
+    unreadable = [label for i, label in enumerate(labels) if i not in set(good)]
     if not good:
         return dict(expnum=np.zeros(0, int), obstime_mjd=np.zeros(0), alt={}, az={}, unreadable=unreadable)
     mjd = np.asarray(Time([rows[i][0] for i in good], scale="utc").mjd, np.float64)
@@ -208,13 +241,21 @@ class _Progress:
         return lambda note=None: self.bars.update(task, advance=1, **({} if note is None else {"note": note}))
 
 
-def prepare(paths, name, workers=8, dry_run=False):
-    """Run the step for CFrame ``paths``; returns the summary counts."""
+def prepare(paths, name, workers=8, dry_run=False, drpall=None, expnum=None):
+    """Run the step for CFrame ``paths``; returns the summary counts.
+
+    With ``drpall`` the time and pointings of the exposures ``expnum`` are read from that catalogue and no CFrame
+    is opened.
+    """
     _, _, ionosphere, _, _ = _mlp()
     pool = lambda: ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"))  # noqa: E731
     with _Progress() as progress:
         progress.say(f"Tables: {ionosphere.CONTEXT_TABLE_DIR}\nDownloads: {ionosphere.CACHE_DIR}")
-        p = pointings(paths, workers, progress.stage("Read CFrame headers", len(paths)))
+        if drpall is not None:
+            progress.say(f"Time and pointings from {drpall}")
+            p = drpall_pointings(drpall, expnum)
+        else:
+            p = pointings(paths, workers, progress.stage("Read CFrame headers", len(paths)))
         mjd = p["obstime_mjd"]
         kind = classify(p) if mjd.size else {k: np.zeros(0, bool) for k in ("stored", "low", "clash", "new")}
         nights = np.unique(np.floor(mjd - 0.5).astype(int))
@@ -226,7 +267,7 @@ def prepare(paths, name, workers=8, dry_run=False):
                            ("low", "a telescope is below the altitude limit"),
                            ("clash", "its time is stored with other pointings")) for e in p["expnum"][kind[key]]],
                        unreadable_paths=p["unreadable"])
-        progress.say(f"{summary['selected']} CFrames, {summary['nights']} nights: {summary['stored']} exposures "
+        progress.say(f"{summary['selected']} exposures, {summary['nights']} nights: {summary['stored']} exposures "
                      f"are in the stored tables, {summary['new']} need their context, {summary['gnss_days']} UT "
                      "days of GNSS data are not in the cache")
         if dry_run:
@@ -292,6 +333,10 @@ def main(argv=None):
                                                         "(default: exposures); a rerun adds to them")
     ap.add_argument("--workers", type=int, default=8, help="parallel downloads and computations (default 8)")
     ap.add_argument("--dry-run", action="store_true", help="count what is missing; download and write nothing")
+    ap.add_argument("--positions-from-drpall", action="store_true",
+                    help="read the time and the RA/Dec of the Science, SkyE and SkyW telescopes from the drpall "
+                         "columns obstime, sci_ra ... skyw_dec instead of the CFrame headers; no CFrame is opened, "
+                         "so the step runs where the CFrames are not. Needs catalogue selection")
     args = ap.parse_args(argv)
     if args.ionex_dir is not None:  # read by mlp_predictor.ionosphere at import; worker processes inherit it
         os.environ["LVMSKY_IONEX_DIR"] = str(args.ionex_dir.expanduser().resolve())
@@ -300,14 +345,18 @@ def main(argv=None):
     from .planning import select_exposures
 
     try:
-        entries, _ = select_exposures(
+        entries, selection = select_exposures(
             inputs=args.inputs, input_list=args.input_list, drpall=args.drpall, sas_base_dir=args.sas_base_dir,
             cframe_root=args.cframe_root, expnum=args.expnum, mjd=args.mjd, tileid=args.tileid,
             all_exposures=args.all_exposures, max_exposures=args.max_exposures, missing_input="skip",
             defer_headers=True)
     except (ValueError, OSError, KeyError) as error:
         ap.error(str(error))
-    s = prepare([entry.input_path for entry in entries], args.name, args.workers, args.dry_run)
+    if args.positions_from_drpall and "drpall" not in selection:
+        ap.error("--positions-from-drpall needs --drpall, --redux-dir or an exposure-number list")
+    drpall = Path(selection["drpall"]) if args.positions_from_drpall else None
+    s = prepare([entry.input_path for entry in entries], args.name, args.workers, args.dry_run, drpall=drpall,
+                expnum=[entry.expnum for entry in entries])
     print(f"Exposures: {s['selected']} selected, {s['stored']} already stored, {s['prepared']} prepared now, "
           f"{s['unreadable']} unreadable")
     for path in s["unreadable_paths"]:

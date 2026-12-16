@@ -155,7 +155,19 @@ def resolve_wavelengths_and_extinction(
 
     Mutates ``filtered_triplet`` in place (adds the two arrays), and returns
     an :class:`ExtinctionResolution` bundle with all intermediates.
+
+    The extinction convention of the sky medians is read from the ``SKYEXT`` keyword
+    of ``input_fits_for_basis`` (``'OWN'``: sky rows corrected at their own airmass;
+    absent: the DRP convention, Science airmass) and stored as
+    ``filtered_triplet['sky_extinction']`` (``'own'`` or ``'drp'``).  It sets the meaning
+    of ``coef_extinction_k``; see ``data.resolve_coef_extinction_k``.
     """
+    from astropy.io import fits
+
+    own = str(fits.getheader(str(input_fits_for_basis), 0).get("SKYEXT", "")).strip().upper() == "OWN"
+    filtered_triplet["sky_extinction"] = "own" if own else "drp"
+    if verbose:
+        print(f"Sky-median extinction convention: {filtered_triplet['sky_extinction']}")
 
     coef_names = list(filtered_triplet["coef_names"])
     n_moon_knots, n_zodi_knots = infer_spline_knots(coef_names)
@@ -225,6 +237,7 @@ def resolve_wavelengths_and_extinction(
             coef_wavelengths_a=coef_wavelengths_a,
             n_wavelength_bins=n_wavelength_bins,
             verbose=verbose,
+            sky_rows_own_airmass=own,
         )
 
     coef_extinction_k, coef_extinction_source = resolve_coef_extinction_k(
@@ -235,6 +248,7 @@ def resolve_wavelengths_and_extinction(
         clip_to_generic=True,
         coef_basis_k_generic=basis_k,
         verbose=verbose,
+        sky_rows_own_airmass=own,
     )
     filtered_triplet["coef_extinction_k"] = coef_extinction_k
     _lap("effective-extinction fit")

@@ -100,7 +100,8 @@ class SkyMLReconstructor:
                     raise ValueError('CFrame hash differs from recorded input')
             elif file_identity(self.source) != self.provenance.get('input_stat'):
                 raise ValueError('CFrame size or modification time differs from recorded input')
-            frame = read_cframe(self.source)
+            # The sky rows in the convention the product was made with (absent keyword: as the DRP wrote them).
+            frame = read_cframe(self.source, str(self.h[0].header.get('SKYEXT', 'DRP')).strip().lower())
             if not np.array_equal(frame.slit['fiberid'], self.h['SLITMAP'].data['fiberid']):
                 raise ValueError('CFrame SLITMAP fiber IDs differ from the product')
             if not np.array_equal(frame.wave, self.wave):

@@ -1433,8 +1433,17 @@ def fit_effective_extinction(
     clip_sample_rows=20000,
     seed=0,
     verbose=True,
+    sky_rows_own_airmass=False,
 ):
     """Fit effective airglow extinction per wavelength bin from the sky pairs.
+
+    ``sky_rows_own_airmass`` states the extinction convention of the sky medians
+    (stack header ``SKYEXT``).  ``False``: both sky rows carry the DRP factor of the
+    Science airmass, which cancels in the pair, so the slope is the airglow
+    extinction itself.  ``True`` (``SKYEXT = 'OWN'``): each sky row carries
+    ``10**(0.4 k X_own)`` with the stellar curve ``k``, so the slope is the
+    airglow extinction minus ``k``; ``k_generic`` is added back.  In both cases
+    ``k_eff`` in the table is the airglow extinction, and the bin tests act on it.
 
     Returns a DataFrame with one row per wavelength bin:
       lam_lo, lam_hi, lam_mid, n_coef, n_rows, n_pairs, retained_frac
@@ -1573,7 +1582,9 @@ def fit_effective_extinction(
         beta, cov, n_row = _masked_ols_rowconst(y_mat, mask, delta_airmass)
         n_rows = int((n_row > 0).sum())
         retained = n_pairs / max(n_possible, 1)
-        k_eff = float(beta[1] * slope_to_k)
+        # Own-airmass sky rows: the pair slope is (airglow extinction - stellar k).
+        k_convention = k_generic if sky_rows_own_airmass else 0.0
+        k_eff = float(beta[1] * slope_to_k) + k_convention
         k_err = float(np.sqrt(max(cov[1, 1], 0.0)) * abs(slope_to_k))
 
         halves = []
@@ -1581,7 +1592,7 @@ def fit_effective_extinction(
             half_mask = mask & (half_assignment == which)[:, None]
             if half_mask.sum() >= 10:
                 bh, _, _ = _masked_ols_rowconst(y_mat, half_mask, delta_airmass)
-                halves.append(float(bh[1] * slope_to_k))
+                halves.append(float(bh[1] * slope_to_k) + k_convention)
             else:
                 halves.append(np.nan)
 
@@ -1635,8 +1646,18 @@ def resolve_coef_extinction_k(
     clip_to_generic=True,
     verbose=True,
     coef_basis_k_generic=None,
+    sky_rows_own_airmass=False,
 ):
     """Per-coefficient extinction, preferring the fitted k_eff over the generic curve.
+
+    The returned value is the exponent of ``airglow_extinction_matrix``, applied to
+    each telescope with its own airmass.  For medians in the DRP convention it is the
+    airglow extinction ``k_eff``.  With ``sky_rows_own_airmass`` (stack header
+    ``SKYEXT = 'OWN'``) every row already carries the stellar correction
+    ``10**(0.4 k X_own)`` of its own line of sight, so what is left to remove is
+    ``k_eff - k``: the generic curve is subtracted from the airglow coefficients at the
+    end (a value in ``[-k_generic, 0]``; 0 where the generic curve stands in).  Using
+    ``k_eff`` itself there would count the stellar correction twice.
 
     Well-constrained bins (`ok` in the fit table) are interpolated in
     wavelength; everything else falls back to the generic LCO curve.  With
@@ -1696,6 +1717,10 @@ def resolve_coef_extinction_k(
             k_out[j] = k_fit
             source[j] = 'fitted'
 
+    k_airglow = k_out[airglow_cols].copy()  # airglow extinction, before the convention term
+    if sky_rows_own_airmass:
+        k_out[airglow_cols] -= k_generic[airglow_cols]
+
     if verbose:
         n_fit = sum(1 for s in source if s == 'fitted')
         print(f'Extinction resolved for {airglow_cols.size} airglow coefficients: '
@@ -1703,12 +1728,15 @@ def resolve_coef_extinction_k(
         if n_clipped:
             print(f'  {n_clipped} fitted value(s) clipped into [0, k_generic].')
         if airglow_cols.size:
-            ratio = np.divide(k_out[airglow_cols], k_generic[airglow_cols],
+            ratio = np.divide(k_airglow, k_generic[airglow_cols],
                               out=np.full(airglow_cols.size, np.nan),
                               where=k_generic[airglow_cols] > 0)
             with np.errstate(invalid='ignore'):
                 print(f'  k_eff / k_generic: median {np.nanmedian(ratio):.3f}, '
                       f'range {np.nanmin(ratio):.3f}..{np.nanmax(ratio):.3f}')
+            if sky_rows_own_airmass:
+                print('  sky rows at own-airmass extinction (SKYEXT = OWN): the stored '
+                      'exponent is k_eff - k_generic.')
 
     return k_out, source
 

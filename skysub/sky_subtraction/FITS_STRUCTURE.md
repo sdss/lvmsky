@@ -28,6 +28,14 @@ What differs by method is content, not structure:
 | `FIT_LSF_HISTORY` | Present when per-fiber fits ran | Absent (no per-fiber fit); also absent for `--survey-only` |
 | `BLOCK_LSF_*`, `SKY_FIBER_COEF` | Absent | Block surfaces and Sky-fiber coefficients |
 
+### Extinction convention of the Sky rows
+
+`SKYEXT` in the primary header is `OWN` or `DRP` (absent in older products: `DRP`). lvmdrp corrects the SkyE and
+SkyW fiber rows of a CFrame for extinction with the Science airmass. For an ensemble trained on own-airmass
+medians (`SKYEXT = 'OWN'` stacks) SkyML multiplies these rows by 10^(0.4 k (X_own - X_sci)) when it reads the
+CFrame, as `build-medians` does, and `FLUX`, `IVAR`, `MED_FLUX` and `MED_IVAR` of the Sky rows and telescopes
+are in that convention. Science rows are the same in both. The reconstruction reads the CFrame the same way.
+
 ### Sky fibers
 
 `SKY` and `FLUX` cover the Science fibers and every usable (`fibstatus == 0`) SkyE and SkyW fiber; `SLITMAP.skyml_applied` marks these rows and `telescope` tells them apart. A Sky fiber's SKY is its telescope's median decomposition (`MED_COEF`) rendered with that fiber's LSF: the telescope median LSF (`MED_LSF_*`) for the in-fiber method; the block R/Z surface at the fiber plus the fiber's own survey B LSF for the block method (the telescope median B LSF in products without `block_settings.sky_fiber_blue_lsf`). There are no ML, OH or Blue residual-transfer terms. `FLUX` is the observed minus that SKY. It is a residual of the fibers that build the median (and, for block, the LSF), so it is not an independent test. `LSF` holds the FWHM of the LSF used. Sky fibers are not in `LSF_FIBERS`, `LSF_COEF` or `LSF_QA`; `SkyMLReconstructor.sky(fiberid)` renders them in memory. Standard-star (`Spec`) and flagged fibers keep the observed CFrame flux.

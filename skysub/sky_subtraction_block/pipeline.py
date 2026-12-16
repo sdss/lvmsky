@@ -122,7 +122,9 @@ def run(input_path, *, output=None, seed=None, ensemble=None, gaia_dir=None, job
             # Median/ML/correction stage of the common pipeline, kept in memory; per-fiber LSF fits are off.
             prepared=common.run(input_path,ensemble,gaia_dir=gaia_dir,output=default,jobs=jobs,survey_only=True,render_sky=False,return_hdus=True,hash_input=False,oi_model=oi_model,bubble_qa=bubble_qa)
             if keep_preparation:publish_product(prepared,default,input_path);seed_path=default.resolve()
-    header,slit,wave,flux,ivar,mask,_=read_cframe(input_path)
+    # Sky rows in the extinction convention of the preparation (its ensemble); see io.sky_row_factors.
+    sky_extinction=str((prepared[0].header if prepared is not None else fits.getheader(seed_path)).get('SKYEXT','DRP')).strip().lower()
+    header,slit,wave,flux,ivar,mask,_=read_cframe(input_path,sky_extinction)
     with SkyMLReconstructor(prepared if prepared is not None else seed_path,cframe=input_path) as r:
         if prepared is None:
             if r.provenance.get('input_stat') is not None:
