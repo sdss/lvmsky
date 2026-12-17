@@ -5,6 +5,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -418,6 +419,18 @@ def output_name(expnum, name_tag=None):
     return f"lvmSFrame-{name_tag or NAME_TAG}-{int(expnum):08d}.fits"
 
 
+_VERSION_WARNED = set()
+
+
+def _warn_version(catalogue, header, path):
+    """Warn once per (catalogue version, header DRPVER) pair; the run goes on."""
+    if (catalogue, header) not in _VERSION_WARNED:
+        _VERSION_WARNED.add((catalogue, header))
+        logging.getLogger(__name__).warning(
+            "Catalogue version %s and CFrame DRPVER %s differ (first: %s); MJD, exposure and tile agree, continuing; "
+            "not repeated for other exposures", catalogue, header, path)
+
+
 def make_plan(exposures, model, *, output_dir, flat_output=False, reuse_state_dir=None,
               on_existing="error", missing_input="error", defer=False, implementation=None, name_tag=None):
     output_dir = Path(output_dir).expanduser().resolve()
@@ -445,8 +458,10 @@ def make_plan(exposures, model, *, output_dir, flat_output=False, reuse_state_di
                 continue
             raise FileNotFoundError(item.input_path)
         actual = exposure_from_file(item.input_path)
-        if not item.deferred and actual.identity != item.identity:
+        if not item.deferred and actual.identity[1:] != item.identity[1:]:
             raise ValueError(f"Catalogue and CFrame identity disagree: {item.input_path}")
+        if not item.deferred and actual.version != item.version:  # e.g. 1.4.0-alpha CFrames carry DRPVER = '1.3.2'
+            _warn_version(item.version, actual.version, item.input_path)
         if item.deferred:
             item.version, item.mjd, item.expnum, item.tileid = actual.identity
             item.tilegroup = actual.tilegroup

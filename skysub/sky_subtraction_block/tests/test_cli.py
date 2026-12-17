@@ -293,6 +293,15 @@ def test_output_tree_flat_and_missing_policy(catalogue, model, tmp_path):
     assert entries[1].status == "skipped_input"
 
 
+def test_header_drpver_may_differ_from_catalogue_version(catalogue, model, tmp_path, caplog):
+    root, _ = catalogue
+    entries, _ = planning.select_exposures(cframe_root=root, expnum=["11017"])
+    entries[0].version = "1.4.0-alpha"  # the 1.4.0-alpha CFrames carry DRPVER = '1.3.2'
+    planning.make_plan(entries, model, output_dir=tmp_path / "out")
+    assert entries[0].output.name == "lvmSFrame-skyml-block-00011017.fits"
+    assert "CFrame DRPVER" in caplog.text
+
+
 def test_name_tag_in_output_name(catalogue, model, tmp_path):
     root, _ = catalogue
     entries, _ = planning.select_exposures(cframe_root=root, expnum=["11017"])
