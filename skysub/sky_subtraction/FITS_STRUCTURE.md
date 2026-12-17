@@ -16,7 +16,7 @@ The standard frame content occupies about 304 MiB; final SKY adds 92 MiB. The re
 
 ## Layout shared by all methods
 
-Every method (in-fiber, block) writes the same extensions in the same order, with the same column names: the lvmSFrame block `FLUX, IVAR, MASK, WAVE, LSF, SKY, FLUXCAL_STD, FLUXCAL_SCI, FLUXCAL_MOD, SLITMAP`, then the SkyML extensions in the order of the table below (`product.SHARED_ORDER`), then the method-specific ones, then `SKYML_META`. Headers, WAVE, FLUXCAL_*, and SLITMAP (with units, plus `skyml_applied`) are inherited from the lvmCFrame. `FILENAME` names the output file. Method-specific primary keywords are only `SKYMETH` (and `LSFCENT`, `BLOCKCH` for block). Deliberately absent against the DRP lvmSFrame: `SKY_IVAR` (see Storage boundary); against the lvmCFrame: `SKY_EAST/WEST` and their IVAR.
+Every method (in-fiber, block) writes the same extensions in the same order, with the same column names: the lvmSFrame block `FLUX, IVAR, MASK, WAVE, LSF, SKY, FLUXCAL_STD, FLUXCAL_SCI, FLUXCAL_MOD, SLITMAP`, then the SkyML extensions in the order of the table below (`product.SHARED_ORDER`), then the method-specific ones, then `SKYML_META`. Headers, WAVE, FLUXCAL_*, and SLITMAP (with units, plus `skyml_applied`) are inherited from the lvmCFrame. `FILENAME` names the output file. Method-specific primary keywords are only `SKYMETH`, and for block `LSFCENT`, `BLOCKCH` and the block-LSF metrics below. Deliberately absent against the DRP lvmSFrame: `SKY_IVAR` (see Storage boundary); against the lvmCFrame: `SKY_EAST/WEST` and their IVAR.
 
 What differs by method is content, not structure:
 
@@ -231,7 +231,7 @@ Robust fit weights are reconstructed from native CFrame IVAR, the stored pre-LSF
 | `BLOCK_LSF_COEF` | f8; 6 × 11 × 4 × 4 | 0.011 | Block × offset basis × wavelength basis × slit basis; rows follow `BLOCK_LSF_META`. |
 | `BLOCK_SLIT_KNOTS` | f8; 6 × 8 | 0.005 | Cubic slit knots over the spectrograph's full fiberid range. |
 | `BLOCK_WAVE_KNOTS` | f8; 6 × 8 | 0.005 | Wavelength knots the block was fitted on; R/Z `LSF_KNOTS` of every Science fiber equal these. |
-| `SKY_FIBER_COEF` | table; 106 | 0.321 | Selected Sky fibers: input_row, fiberid, spectrograph, telescope, frozen component vector (internal 1e14 scaling). Status is `MedianCoefficients` for the default telescope-median coefficients, or the individual QP status with `--fit-sky-fibers`; the mode/source is recorded in `SKYML_META.block_settings`. |
+| `SKY_FIBER_COEF` | table; 106 | 0.321 | Used Sky fibers: input_row, fiberid, spectrograph, telescope, `category` (`clean` / `contaminated` by the Gaia ratio), `gaia_ratio`, frozen component vector and `star_coef` (cubic B-spline of the star term, zero for clean fibers; both in internal 1e14 scaling), `status`, `reduced_chi2` of the contaminated-fiber fit. Status is `MedianCoefficients` for the default telescope-median coefficients, or the QP status for an individual (`--fit-sky-fibers`) or contaminated-fiber fit; the sources are recorded in `SKYML_META.block_settings`. |
 
 The block run computes its preparation in memory and writes it only with `--keep-preparation` (reusable with `--seed`; a supplied `--seed` is never modified). The product does not read it. `SKYML_META` adds `method`, `preparation` path and `preparation_stat` size/mtime (`in-memory` and null when not written), `block_settings`, `block_timing` and `block_code_sha256`. `SkyBlockReconstructor.global_state(fiberid)` evaluates the block surfaces at any fiber; `.sky_fiber(fiberid)` renders a selected Sky fiber's fit in memory.
 
@@ -277,6 +277,18 @@ never silently recentered. Science `LSF_QA.accepted/converged=False` and its rea
 identify reference fallback. `SKY_FIBER_COEF.usable/reason` preserve unavailable
 individual fits explicitly; their coefficients are NaN. Old products without
 the new columns remain readable as historical fitted blocks.
+
+`fallback_reason='fwhm_guard'` marks a fitted block replaced because its FWHM deviated by more than 50% from the
+median LSF of a fiber's telescope type. `BLOCK_LSF_META` stores per block `fwhm_guard_max_deviation` and, for
+Sci, SkyE and SkyW, `fwhm_ratio_median_<type>` and `fwhm_ratio_max_deviation_<type>`. The ratio is FWHM of the
+block LSF / FWHM of the median LSF of that telescope type, over its fibers and native R or Z pixels. The primary
+header repeats these values:
+- `FWM<sp><ch><T>`: median ratio;
+- `FWX<sp><ch><T>`: largest |ratio - 1|.
+
+Here `T` is `SCI`, `SKE` or `SKW`; for example, `FWX3ZSKW` is SP3, Z, SkyW. Further keys: `SKYNCLN` / `SKYNCON` /
+`SKYNEXC` (Sky fibers clean / contaminated / excluded), `BLKFITS` (block fits) and `BLKCONV` (the iteration
+settled). `SKYML_META.block_iterations` holds the per-fit history. The keywords are absent in older products.
 
 Block likelihood diagnostics additionally store `data_chi2`, `data_n_pixels`,
 `nominal_df`, `effective_df`, `active_coefficients`, `active_threshold` and

@@ -4,6 +4,30 @@
 
 ### Added
 
+- Block LSF from Gaia-contaminated Sky fibers (2026-12-17). The block method no longer takes the preparation's
+  Gaia-clean Sky selection. It classifies the eligible Sky fibers of the usable arms by Gaia G flux / observed
+  G flux: clean ≤ 1/100, contaminated 1/100-1/5, excluded > 1/5.
+  - A contaminated fiber is fitted with its telescope median model: Moon, Zodi and diffuse fixed, sky lines
+    refitted, plus a nonnegative cubic B-spline star term (500 Å knots). The star term is subtracted in the
+    block fit.
+  - Fiber fits and block fits iterate until the Sky FWHM changes by less than 1%; two fits sufficed on the
+    exposures tested.
+  - The coverage gate now accepts a used fiber among the 3 outermost Sky fibers at each slit end, instead of
+    requiring the fiber at the end. Edge and gap scales now use the usable arms only.
+  - A new FWHM guard replaces a block whose FWHM deviates by more than 50% from the median LSF of a fiber's
+    telescope type.
+  - The median FWHM ratio and its largest deviation per spectrograph, channel and telescope type go to
+    `BLOCK_LSF_META` and the primary header (`FWM*` / `FWX*`), with the fiber counts (`SKYNCLN` / `SKYNCON` /
+    `SKYNEXC`) and the iteration (`BLKFITS`, `BLKCONV`).
+
+  Results:
+  - Exposure 43992 (28 contaminated Sky fibers) fell back to the Science-median LSF in all six blocks; now all
+    six are fitted. The Z sky-line core residual of the Science fibers drops from 2.9% to 2.3% of the line flux.
+  - On 14414 and 7855 the block FWHM is unchanged to 0.1% (at most 1.3%), and so are the residuals.
+  - The package reproduces the study driver exactly on 43992 and 14414.
+
+  Study: `skysub/experiments_block_lsf_contaminated_v1/`.
+
 - `single` / `batch --name-tag TAG` (2026-12-17): final files `lvmSFrame-TAG-<exposure>.fits` (e.g.
   `skyml-block-oi` for the 1.4.0-alpha run with the [O I] 6300 models); default `skyml-block`, the name used so
   far. Any TAG is accepted: an existing file is never replaced unless `--on-existing overwrite` is given. A given

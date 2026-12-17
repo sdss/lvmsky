@@ -191,19 +191,25 @@ def resolve_gaia(path, frame, directory, cache):
     return GaiaPhotometry(fibers, sources, provenance)
 
 
-def select_fibers(slit, photometry, settings=SETTINGS):
-    """Prefer Gaia-clean fibers; fill small samples from the least contaminated eligible fibers."""
-    clean = gaia_ratio_clean_mask(photometry, settings.gaia_ratio_threshold)
+def eligible_fibers(slit, photometry, settings=SETTINGS):
+    """Hardware-good fibers with complete Gaia photometry and a valid observed G flux."""
     ratio = np.asarray(photometry['ratio_gaia_to_lvm_flux_plus_sky_g'], float)
     n, valid = np.asarray(photometry['n_gaia_sources']), np.asarray(photometry['gaia_g_n_valid_sources'])
     complete = (n == 0) | ((n == valid) & (valid > 0) & np.isfinite(ratio) & (ratio >= 0))
-    eligible = (
+    return (
         (np.asarray(slit['fibstatus']) == 0)
         & complete
         & np.isfinite(ratio)
         & (np.asarray(photometry['lvm_flux_plus_sky_g']) > 0)
         & (np.asarray(photometry['lvm_flux_plus_sky_g_valid_fraction']) >= settings.min_valid_fraction)
     )
+
+
+def select_fibers(slit, photometry, settings=SETTINGS):
+    """Prefer Gaia-clean fibers; fill small samples from the least contaminated eligible fibers."""
+    clean = gaia_ratio_clean_mask(photometry, settings.gaia_ratio_threshold)
+    ratio = np.asarray(photometry['ratio_gaia_to_lvm_flux_plus_sky_g'], float)
+    eligible = eligible_fibers(slit, photometry, settings)
     telescopes = np.char.strip(np.asarray(slit['telescope']).astype(str))
     diagnostics = {}
     selected, reasons = {}, np.full(len(slit), 'not_selected', dtype='U24')

@@ -202,11 +202,29 @@ Local real-data commands and product checks are stored under
 
 ## Method
 
-1. Select hardware-good, Gaia-clean Sky fibers (Gaia / observed G < 0.01). Prepare masked telescope medians, decompose them, predict the Science component coefficients, and determine the OH corrections.
-2. Assign each selected Sky fiber its telescope-median component coefficients and freeze them for the block fit. Only with `--fit-sky-fibers`, fit individual nonnegative component coefficients with the telescope-median LSF and O2 temperature fixed before freezing them.
-3. Solve one native-pixel weighted least-squares QP for each of six spectrograph × (R, Z) blocks. The LSF density is `sum H[k,q,s] M[k](offset) B[q](wavelength) S[s](fiberid)`. The initial slit model uses four cubic B-spline controls over the full spectrograph fiber-ID range. The wavelength basis is the existing four-control cubic basis. SkyE and SkyW use their own component coefficients and telescope transmission arrays.
-4. Enforce `H >= 0` and `sum_k H[k,q,s] = 1` for every wavelength/slit control pair. The centroid is unconstrained by default; `--centered` (`centered=True`) also enforces `sum_k mu[k] H[k,q,s] = 0`, with `mu[k]` the exact first moment of the normalized cubic M-spline. Partition of unity propagates the equalities to every wavelength and slit position. There is no wavelength-solution shift or added shape/width constraint. Native IVAR supplies weights; input/protected-line masks apply. Five Angstroms at channel edges are trimmed from the fit because the affine designs hold neighboring-channel leakage fixed.
-5. Evaluate the fitted R and Z surfaces at each Science fiber, keep that fiber's survey B LSF, and render the common ML coefficients with this LSF. Apply the sky-arm residual transfer and Science-median OH correction to every fiber, through the shared renderer. The transfer follows the current `residual_*` settings whatever the preparation recorded; the block product records them and the science-line velocities in `SKYML_META`. Render each usable SkyE/SkyW fiber as its telescope median model with the block R/Z surface at that fiber and the fiber's own survey B LSF, the same bundled calibration that gives the Science fibers their B LSF. Store the actual final SKY and FLUX = observed − SKY for Science and Sky fibers.
+1. Prepare masked telescope medians from hardware-good, Gaia-clean fibers (Gaia / observed G < 0.01), decompose them, predict the Science component coefficients, and determine the OH corrections.
+2. Classify the eligible Sky fibers of the usable arms (`io.eligible_fibers`) by the Gaia ratio r = Gaia G flux / observed G flux from the preparation's `GAIA` extension:
+   - clean: r ≤ 1/100 or no Gaia source;
+   - contaminated: 1/100 < r ≤ 1/5;
+   - excluded: r > 1/5, not used.
+
+   A clean fiber gets its telescope-median component coefficients, frozen for the block fit. Only with `--fit-sky-fibers`, its coefficients come from an individual nonnegative fit with the telescope-median LSF and O2 temperature fixed.
+
+   A contaminated fiber gets one nonnegative QP of its own:
+   - Moon, Zodi and diffuse are fixed at the telescope median;
+   - the sky-line families (OH, atomic, O I recombination, O2) are refitted;
+   - a cubic B-spline in wavelength (knots every 500 Å, 15 functions, nonnegative coefficients) describes the star.
+
+   The spline enters the block fit as a fixed term subtracted from the fiber's flux.
+3. Iterate: fit the contaminated fibers with the median LSF, fit the blocks, refit the contaminated fibers with the block LSF at their slit position, and fit the blocks again. Stop when the FWHM of the Sky fibers changes by less than 1% (at most 4 block fits). On the exposures tested two block fits sufficed.
+4. Solve one native-pixel weighted least-squares QP for each of six spectrograph × (R, Z) blocks. The LSF density is `sum H[k,q,s] M[k](offset) B[q](wavelength) S[s](fiberid)`. The initial slit model uses four cubic B-spline controls over the full spectrograph fiber-ID range. The wavelength basis is the existing four-control cubic basis. SkyE and SkyW use their own component coefficients and telescope transmission arrays.
+5. Enforce `H >= 0` and `sum_k H[k,q,s] = 1` for every wavelength/slit control pair. The centroid is unconstrained by default; `--centered` (`centered=True`) also enforces `sum_k mu[k] H[k,q,s] = 0`, with `mu[k]` the exact first moment of the normalized cubic M-spline. Partition of unity propagates the equalities to every wavelength and slit position. There is no wavelength-solution shift or added shape/width constraint. Native IVAR supplies weights; input/protected-line masks apply. Five Angstroms at channel edges are trimmed from the fit because the affine designs hold neighboring-channel leakage fixed.
+6. Check each fitted block against the median LSF:
+   - at every Science and usable Sky fiber of its spectrograph, compare the block FWHM with the FWHM of the median LSF of the fiber's telescope type (Sci, SkyE, SkyW), at every R or Z pixel;
+   - a deviation above 50% replaces the block by the Science-median reference (`fallback_reason='fwhm_guard'`).
+
+   The per-block median ratio and largest deviation per telescope type go to `BLOCK_LSF_META` and to the primary header.
+7. Evaluate the fitted R and Z surfaces at each Science fiber, keep that fiber's survey B LSF, and render the common ML coefficients with this LSF. Apply the sky-arm residual transfer and Science-median OH correction to every fiber, through the shared renderer. The transfer follows the current `residual_*` settings whatever the preparation recorded; the block product records them and the science-line velocities in `SKYML_META`. Render each usable SkyE/SkyW fiber as its telescope median model with the block R/Z surface at that fiber and the fiber's own survey B LSF, the same bundled calibration that gives the Science fibers their B LSF. Store the actual final SKY and FLUX = observed − SKY for Science and Sky fibers.
 
 ```sh
 python -m skysub.sky_subtraction_block /path/lvmCFrame-00059750.fits \
@@ -248,18 +266,23 @@ taskset -c 0 python -m skysub.sky_subtraction_block /path/lvmCFrame-00014350.fit
 
 ## Compact storage and diagnostics
 
-The shared [compact product contract](../sky_subtraction/FITS_STRUCTURE.md) applies. `BLOCK_LSF_COEF` stores the six blocks × offset × wavelength × slit controls; `BLOCK_SLIT_KNOTS`, `BLOCK_WAVE_KNOTS` and `BLOCK_LSF_META` store exact domains, degrees, solver status, rank, input counts, chi-square, and moment checks. `SKY_FIBER_COEF` records every selected Sky fiber's identity, frozen component vector and status (`MedianCoefficients` by default, QP status with `--fit-sky-fibers`). `SKYML_META.block_settings` records `fit_sky_fibers` and the coefficient source; CLI reuse fingerprints distinguish the modes. The usual `LSF_COEF/KNOTS/META` contain evaluations of the R/Z global solution at Science fibers together with their survey B LSF, so existing `SkyMLReconstructor.sky()` works directly. No intermediate model images are persisted. `SKYML_META` records preparation/input file identities, settings and implementation hashes. `SkyBlockReconstructor.global_state()` and `.sky_fiber()` reconstruct block profiles and selected Sky-fiber models in memory.
+The shared [compact product contract](../sky_subtraction/FITS_STRUCTURE.md) applies. `BLOCK_LSF_COEF` stores the six blocks × offset × wavelength × slit controls; `BLOCK_SLIT_KNOTS`, `BLOCK_WAVE_KNOTS` and `BLOCK_LSF_META` store exact domains, degrees, solver status, rank, input counts, chi-square, and moment checks. `SKY_FIBER_COEF` records for every used Sky fiber:
+- its identity, Gaia `category` and `gaia_ratio`;
+- its frozen component vector, plus `star_coef` (zero for clean fibers);
+- `status` (`MedianCoefficients` by default, the QP status with `--fit-sky-fibers` or for a contaminated fiber) and `reduced_chi2` of the contaminated fit. `SKYML_META.block_settings` records `fit_sky_fibers` and the coefficient source; CLI reuse fingerprints distinguish the modes. The usual `LSF_COEF/KNOTS/META` contain evaluations of the R/Z global solution at Science fibers together with their survey B LSF, so existing `SkyMLReconstructor.sky()` works directly. No intermediate model images are persisted. `SKYML_META` records preparation/input file identities, settings and implementation hashes. `SkyBlockReconstructor.global_state()` and `.sky_fiber()` reconstruct block profiles and selected Sky-fiber models in memory.
 
 ## Sky coverage and explicit reference fallback
 
 Channel-valid Sky fibers determine each R/Z block independently. An unavailable
 individual Sky-component fit (only with `--fit-sky-fibers`) is recorded in `SKY_FIBER_COEF` with `usable=False`,
 its reason and NaN coefficients. It does not enter the surface fit.
-The coverage checks require at least twice the slit-basis count in distinct
-positions, full slit rank, condition number ≤1000, a selected-fiber convex hull
-covering the full physical spectrograph domain, and a maximum gap no larger than
-twice the maximum physical Sky-fiber spacing in the spectrograph. The gap scale
-comes from all Sky positions in SLITMAP, before photometric/hardware selection.
+The coverage checks require:
+- at least twice the slit-basis count in distinct positions;
+- full slit rank and condition number ≤1000;
+- a used fiber among the 3 outermost Sky fibers of the usable arms at each end of the slit;
+- a maximum gap no larger than twice the maximum physical Sky-fiber spacing in the spectrograph.
+
+The edge and gap scales come from all Sky positions of the usable arms in SLITMAP, before photometric and hardware selection.
 
 An unsupported or numerically unavailable block adopts the projected
 Science-median reference LSF, constant across pseudo-slit. Fallback applies to

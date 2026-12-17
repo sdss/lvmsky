@@ -2,7 +2,7 @@
 import numpy as np
 from skysub.sky_subtraction.reconstruction import SkyMLReconstructor
 from skysub.sky_subtraction.pipeline import render,FACTOR
-from .lsf import evaluate_block,survey_references
+from .lsf import evaluate_block,star_spline,survey_references
 
 
 def load_lsf_blocks(hdus):
@@ -54,6 +54,10 @@ class SkyBlockReconstructor(SkyMLReconstructor):
         if 'usable' in rows.dtype.names and not row['usable']:
             raise ValueError('Sky-fiber component fit is unavailable: '+str(row['reason']))
         total,components,_=render(self.model(label),row['coef'],self.global_state(fiberid))
+        if 'star_coef' in rows.dtype.names and np.any(row['star_coef']):  # contaminated fiber: its Gaia star term
+            spacing=self.provenance['block_settings']['star_spline']['knot_spacing_angstrom']
+            components=dict(components,star=np.asarray(row['star_coef'],float)@star_spline(self.wave,spacing))
+            total=total+components['star']
         valid=(self.mask[i]==0)&(self.ivar[i]>0)&np.isfinite(self.observed[i])&~self.h['MED_FIT_MASK'].data.astype(bool)
         sigma=np.divide(1,np.sqrt(np.maximum(self.ivar[i],0)),out=np.full(len(self.wave),np.nan),where=self.ivar[i]>0)
         return dict(observed=self.observed[i],model=total/FACTOR,components={k:v/FACTOR for k,v in components.items()},

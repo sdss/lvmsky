@@ -75,6 +75,17 @@ def _fwhm_rows(state, coefficients, wave, channel, probes_count):
     return take, np.stack([np.interp(wave[take], probes, v) for v in values])
 
 
+def block_fwhm(blocks, base, slit, rows, wave, channel, probes_count):
+    """``(take, FWHM)`` of the block profiles at the fibers ``rows`` over ``channel``; ``base`` gives the metadata."""
+    coefficients = []
+    for i in rows:
+        block = blocks[(int(slit['spectrographid'][i]), channel)]
+        weights = BSpline.design_matrix([float(slit['fiberid'][i])], block['slit_knots'], 3).toarray()[0]
+        coefficients.append(np.einsum('kqs,s->kq', block['coef'], weights))
+    state = evaluate_block(base, blocks, int(slit['spectrographid'][rows[0]]), float(slit['fiberid'][rows[0]]))
+    return _fwhm_rows(state, np.asarray(coefficients), wave, channel, probes_count)
+
+
 def uniform_metadata(r):
     """True when every Science fiber's adopted B-channel LSF metadata equals the first fiber's (only coefficients differ)."""
     meta = r.h['LSF_META'].data

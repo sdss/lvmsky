@@ -202,6 +202,17 @@ def test_supported_sky_fit_matches_original_and_survives_one_fiber_loss():
     np.testing.assert_allclose(partial,truth,atol=3e-4)
 
 
+def test_edge_count_accepts_fibers_near_the_slit_ends():
+    from skysub.sky_subtraction_block.lsf import fit_supported_block
+    samples,state,_,positions=_coverage_samples()
+    _,_,qa=fit_supported_block(samples[2:-2],state,'R',1,648,expected_positions=positions,edge_count=3)
+    assert qa['adopted']
+    _,_,qa=fit_supported_block(samples[3:],state,'R',1,648,expected_positions=positions,edge_count=3)
+    assert not qa['adopted'] and qa['fallback_reason']=='unsupported_slit_boundary'
+    _,_,qa=fit_supported_block(samples[2:-2],state,'R',1,648,expected_positions=positions)
+    assert qa['fallback_reason']=='unsupported_slit_boundary'
+
+
 def test_channel_coverage_and_solver_fallback_are_independent(monkeypatch):
     import skysub.sky_subtraction_block.lsf as module
     samples,state,_,positions=_coverage_samples()

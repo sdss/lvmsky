@@ -87,6 +87,39 @@ def individual_coefficients(model, state, flux, ivar, mask, matrices=None):
     return np.asarray(result['coef']), str(result['status'])
 
 
+def star_spline(wave, spacing):
+    """Cubic B-spline rows (basis functions) over the native grid with knots every ``spacing`` Angstrom."""
+    count = max(1, int(np.ceil((wave[-1]-wave[0])/spacing)))
+    knots = np.r_[[wave[0]]*3, np.linspace(wave[0], wave[-1], count+1), [wave[-1]]*3]
+    return BSpline.design_matrix(wave, knots, 3).toarray().T
+
+
+def contaminated_coefficients(model, median, flux, ivar, mask, matrices, spline):
+    """Sky fiber with a Gaia star: Moon, Zodi and diffuse fixed at the telescope ``median`` coefficients, sky-line
+    families refitted, plus a star term on ``spline``. One QP; every coefficient, the spline's included, is
+    nonnegative, so the star term is nonnegative at every wavelength.
+
+    Returns ``(coef, star_coef, status, reduced_chi2)``; ``star_coef @ spline`` is the star term.
+    """
+    from skysub.sky_subtraction.rendering import FAMILIES
+    fixed_families, line_families = ('moon', 'zodi', 'diffuse'), ('oh', 'atom', 'orc', 'o2')
+    if set(fixed_families+line_families) != set(FAMILIES):
+        raise ValueError('Component families changed; revise the contaminated-fiber split')
+    slices = model._component_slices(matrices)
+    fixed = sum(median[slices[k]]@matrices[k] for k in fixed_families if k in slices)  # Zodi may be absent
+    lines = np.vstack([matrices[k] for k in line_families])
+    good = (mask==0)&np.isfinite(flux)&np.isfinite(ivar)&(ivar>0)
+    if good.sum() <= len(lines)+len(spline):
+        raise ValueError('Sky fiber has insufficient valid pixels for decomposition')
+    result = model._fit_design(np.vstack([lines, spline]), np.where(good, flux-fixed, 0), np.where(good, ivar, 0))
+    if str(result['status']) not in ('Solved', 'AlmostSolved') or not np.isfinite(result['coef']).all():
+        raise RuntimeError(f"Contaminated Sky-fiber QP: {result['status']}")
+    coef = np.array(median, float, copy=True)
+    index = np.concatenate([np.arange(slices[k].start, slices[k].stop) for k in line_families])
+    coef[index] = result['coef'][:len(lines)]
+    return coef, np.asarray(result['coef'][len(lines):]), str(result['status']), float(result['reduced_chi2'])
+
+
 def resize_state(base, offset_count, wave_count):
     """Project median R/Z profiles onto the requested basis; preserve B exactly."""
     state = deepcopy(base)
@@ -161,10 +194,12 @@ def local_effective_df(hessian, penalized, coefficient, centers=None):
 
 def fit_supported_block(samples, state, channel, lower, upper, slit_count=4, centered=False,
                         offset_roughness=0., wave_roughness=0., slit_roughness=0., reference_prior=0.,
-                        expected_positions=None):
+                        expected_positions=None, edge_count=None):
     """Fit a covered block, or adopt its projected Science-median reference.
 
-    Coverage is checked before solving, using channel-specific valid samples.
+    Coverage is checked before solving, using channel-specific valid samples. With ``edge_count`` a selected
+    fiber must lie among the ``edge_count`` outermost ``expected_positions`` at each end of the slit; without it
+    the selection must reach the spectrograph domain ``[lower, upper]``.
     Entire-block fallback avoids discontinuities across unsupported slit intervals.
     These conservative geometry checks establish support, not physical LSF accuracy.
     """
@@ -185,7 +220,8 @@ def fit_supported_block(samples, state, channel, lower, upper, slit_count=4, cen
         reason = 'insufficient_independent_sky_positions'
     elif rank < slit_count or not np.isfinite(condition) or condition > 1e3:
         reason = 'unidentified_slit_basis'
-    elif minimum > lower or maximum < upper:
+    elif (minimum > lower or maximum < upper) if edge_count is None else (
+            minimum > expected[min(edge_count, len(expected))-1] or maximum < expected[-min(edge_count, len(expected))]):
         reason = 'unsupported_slit_boundary'
     elif max_gap > 2*nominal_gap:
         reason = 'large_sky_coverage_gap'

@@ -17,38 +17,94 @@ from skysub.sky_subtraction.ml import protection_velocities
 from skysub.sky_subtraction.settings import SETTINGS
 from skysub.sky_decomp.reliability import misfit
 import re
-from skysub.sky_subtraction.io import read_cframe
+from skysub.sky_subtraction.io import eligible_fibers,read_cframe
 from skysub.sky_subtraction.fiber_lsf import unfitted_qa
 from skysub.sky_subtraction.product import file_identity,lsf_hdus,lvmsframe_layout,publish,publish_product,set_prediction_reliability
 from skysub.sky_decomp import reliability as rel
 from skysub.sky_subtraction.reconstruction import SkyMLReconstructor
 from skysub.sky_subtraction.rendering import arm_sky,exposure_line_masks,fwhm_grid
-from .lsf import FIT_CHANNELS,component_matrices,individual_coefficients,channel_tensors,evaluate_block,fit_supported_block,resize_state,survey_references
-from .science import evaluate_science
+from .lsf import (FIT_CHANNELS,component_matrices,contaminated_coefficients,individual_coefficients,channel_tensors,evaluate_block,
+    fit_supported_block,resize_state,star_spline,survey_references)
+from .science import block_fwhm,evaluate_science
 
 LOG=logging.getLogger(__name__)
 _WORK=None
+# Sky fibers for the block LSF, by Gaia G flux / observed G flux of the fiber (user decision 2026-12-17).
+SKY_CLEAN_RATIO=0.01  # at or below (or no Gaia source): telescope-median coefficients
+SKY_EXCLUDE_RATIO=0.2  # above: not used; between: own fit with a nonnegative star spline
+STAR_KNOT_SPACING=500.  # Angstrom between the cubic B-spline knots of the star term
+EDGE_FIBERS=3  # a used fiber among the 3 outermost Sky fibers at each slit end
+MAX_BLOCK_FITS=4  # contaminated fibers are refitted with the block LSF until the Sky FWHM settles
+FWHM_TOLERANCE=0.01  # relative FWHM change that ends the iteration
+FWHM_GUARD=0.5  # block FWHM / telescope-median FWHM beyond 1 +- this at any fiber and pixel: reference fallback
+FWHM_TYPES=(('Sci','SCI'),('SkyE','SKE'),('SkyW','SKW'))  # telescope type and its header code
+
+
+def sky_categories(slit,photometry,arms):
+    """Per fiber: 'clean', 'contaminated' or 'excluded' for eligible Sky fibers of the usable ``arms``, else ''."""
+    telescope=np.char.strip(np.asarray(slit['telescope']).astype(str))
+    ratio=np.nan_to_num(np.asarray(photometry['ratio_gaia_to_lvm_flux_plus_sky_g'],float),nan=np.inf)
+    clean=(np.asarray(photometry['n_gaia_sources'])==0)|(ratio<=SKY_CLEAN_RATIO)
+    category=np.where(ratio>SKY_EXCLUDE_RATIO,'excluded',np.where(clean,'clean','contaminated'))
+    return np.where(np.isin(telescope,arms)&eligible_fibers(slit,photometry),category,'')
 
 
 def _fit_sky(index):
-    w=_WORK; label=str(w['slit']['telescope'][index]).strip()
-    if not w['fit_sky_fibers']:
-        coef=np.array(w['renderer'].h['MED_COEF'].data[w['renderer'].labels.index(label)],copy=True)
-        return dict(input_row=int(index),fiberid=int(w['slit']['fiberid'][index]),
-            spectrograph=int(w['slit']['spectrographid'][index]),telescope=label,
-            coef=coef,status='MedianCoefficients',usable=True,reason='')
-    model=w['renderer'].model(label); state=w['templates'][label]
+    w=_WORK; r=w['renderer']; label=str(w['slit']['telescope'][index]).strip()
+    identity=dict(input_row=int(index),fiberid=int(w['slit']['fiberid'][index]),spectrograph=int(w['slit']['spectrographid'][index]),
+        telescope=label,category=str(w['category'][index]),gaia_ratio=float(w['gaia_ratio'][index]))
+    median=np.array(r.h['MED_COEF'].data[r.labels.index(label)],float,copy=True)
+    star=np.zeros(len(w['spline'])); chi2=np.nan; contaminated=identity['category']=='contaminated'
+    if not contaminated and not w['fit_sky_fibers']:
+        return dict(identity,coef=median,star_coef=star,status='MedianCoefficients',reduced_chi2=chi2,usable=True,reason='')
+    model=r.model(label); state=w['templates'][label]
     flux=w['flux'][index]*common.FACTOR; ivar=w['ivar'][index]/common.FACTOR**2
     mask=w['mask'][index].copy()
-    mask[w['renderer'].h['MED_FIT_MASK'].data.astype(bool)] |= 1
+    mask[r.h['MED_FIT_MASK'].data.astype(bool)] |= 1
     try:
-        coef,status=individual_coefficients(model,state,flux,ivar,mask,w['matrices'][label])
+        if contaminated:  # median LSF on the first pass, then the block LSF at the fiber
+            matrices=w['matrices'][label] if w.get('blocks') is None else component_matrices(
+                model,evaluate_block(state,w['blocks'],identity['spectrograph'],identity['fiberid']))
+            coef,star,status,chi2=contaminated_coefficients(model,median,flux,ivar,mask,matrices,w['spline'])
+        else:
+            coef,status=individual_coefficients(model,state,flux,ivar,mask,w['matrices'][label])
         usable=True;reason=''
     except (ValueError,RuntimeError) as error:
         coef=np.full(len(model.design_names),np.nan);status='FiberFitUnavailable';usable=False;reason=str(error)
         LOG.warning('Sky fiber %s: %s',w['slit']['fiberid'][index],reason)
-    return dict(input_row=int(index),fiberid=int(w['slit']['fiberid'][index]),
-        spectrograph=int(w['slit']['spectrographid'][index]),telescope=label,coef=coef,status=status,usable=usable,reason=reason)
+    return dict(identity,coef=coef,star_coef=star,status=status,reduced_chi2=chi2,usable=usable,reason=reason)
+
+
+def fwhm_ratios(blocks,templates,slit,rows,wave):
+    """``{channel: FWHM of the block LSF / FWHM of the median LSF of the fiber's telescope type}``, rows x pixels."""
+    telescope=np.char.strip(np.asarray(slit['telescope']).astype(str))[rows]; out={}
+    for ch in FIT_CHANNELS:
+        take,width=block_fwhm(blocks,templates['Sci'],slit,rows,wave,ch,SETTINGS.fwhm_probes)
+        median={label:fwhm_grid(templates[label],wave)[take] for label in set(telescope)}
+        out[ch]=width/np.stack([median[label] for label in telescope])
+    return out
+
+
+def apply_fwhm_guard(blocks,templates,reference,slit,rows,wave,slit_count):
+    """Record per block and telescope type the median FWHM ratio and its largest deviation from 1; a fitted block
+    deviating by more than ``FWHM_GUARD`` at any fiber and pixel adopts the reference (Science-median) LSF."""
+    spectrograph=np.asarray(slit['spectrographid'])[rows]
+    telescope=np.char.strip(np.asarray(slit['telescope']).astype(str))[rows]
+    for _ in range(2):  # the second pass records the metrics of a block replaced in the first
+        ratios=fwhm_ratios(blocks,templates,slit,rows,wave); replaced=False
+        for (sp,ch),block in blocks.items():
+            qa=block['qa']; deviation=float(np.abs(ratios[ch][spectrograph==sp]-1).max())
+            qa['fwhm_guard_max_deviation']=deviation
+            for label,_ in FWHM_TYPES:
+                values=ratios[ch][(spectrograph==sp)&(telescope==label)]
+                qa[f'fwhm_ratio_median_{label}']=float(np.median(values)) if values.size else np.nan
+                qa[f'fwhm_ratio_max_deviation_{label}']=float(np.abs(values-1).max()) if values.size else np.nan
+            if qa['adopted'] and deviation>FWHM_GUARD:
+                LOG.warning('SP%s %s: FWHM deviates %.0f%% from the telescope median; reference LSF adopted',sp,ch,100*deviation)
+                block['coef']=np.repeat(reference.coefficients[ch][:,:,None],slit_count,axis=2)
+                qa.update(adopted=False,status='ReferenceFallback',fallback_reason='fwhm_guard',chi2=np.nan,chi2_per_pixel=np.nan)
+                replaced=True
+        if not replaced:break
 
 
 def _render_arm(index):
@@ -154,39 +210,81 @@ def run(input_path, *, output=None, seed=None, ensemble=None, gaia_dir=None, job
             LOG.warning('Sky arm %s is unusable (misfit or Moon glare); excluded from the block LSF and the residual transfer',', '.join(failed))
             r.arms=[a for a,label in zip(r.arms,r.arm_labels) if label not in failed]
             r.arm_labels=[label for label in r.arm_labels if label not in failed]
-        selected=r.provenance['selected_fiberids']
-        skyids=set().union(*(selected[label] for label in common.SKY_ARMS if label not in failed))
-        indices=np.flatnonzero(np.isin(slit['fiberid'],list(skyids)))
-        matrices={label:component_matrices(r.model(label),templates[label]) for label in {str(slit['telescope'][i]).strip() for i in indices}}
-        _WORK=dict(renderer=r,slit=slit,flux=flux,ivar=ivar,mask=mask,templates=templates,matrices=matrices,fit_sky_fibers=fit_sky_fibers)
-        LOG.info('%s for %s selected Sky fibers',
-            'Fitting individual component coefficients' if fit_sky_fibers else 'Using telescope-median component coefficients',len(indices))
+        # Sky fibers by Gaia contamination; contaminated ones get their own star term (see sky_categories).
+        arms=[label for label in common.SKY_ARMS if label not in failed]
+        photometry=r.h['GAIA'].data
+        if not np.array_equal(photometry['fiberid'],slit['fiberid']):raise ValueError('Preparation GAIA rows differ from SLITMAP')
+        category=sky_categories(slit,photometry,arms)
+        clean_rows,contaminated_rows=np.flatnonzero(category=='clean'),np.flatnonzero(category=='contaminated')
+        counts={c:int(np.sum(category==c)) for c in ('clean','contaminated','excluded')}
+        telescope=np.char.strip(np.asarray(slit['telescope']).astype(str))
+        matrices={label:component_matrices(r.model(label),templates[label]) for label in arms}
+        spline=star_spline(wave,STAR_KNOT_SPACING)
+        _WORK=dict(renderer=r,slit=slit,flux=flux,ivar=ivar,mask=mask,templates=templates,matrices=matrices,fit_sky_fibers=fit_sky_fibers,
+            category=category,gaia_ratio=np.asarray(photometry['ratio_gaia_to_lvm_flux_plus_sky_g'],float),spline=spline,blocks=None)
+        LOG.info('Sky fibers: %s clean (%s), %s contaminated (own fit with a star term), %s excluded',counts['clean'],
+            'individual component fits' if fit_sky_fibers else 'telescope-median coefficients',counts['contaminated'],counts['excluded'])
         block_started=time.perf_counter()
-        fiber_rows=list(_mapped(_fit_sky,indices,jobs if fit_sky_fibers else 1)); blocks={}
+        clean_fits=list(_mapped(_fit_sky,clean_rows,jobs if fit_sky_fibers else 1))
         coefficient_seconds=time.perf_counter()-block_started
         block_templates={label:resize_state(state,offset_count,wave_count) for label,state in templates.items()}
-        tensor_seconds=0.
-        for spectrograph in sorted(set(slit['spectrographid'])):
-            samples=[]
+        fit_mask=r.h['MED_FIT_MASK'].data.astype(bool)
+
+        def samples_of(rows):
+            out=[]
+            for row in rows:
+                if not row['usable']:continue
+                i=row['input_row'];label=row['telescope'];fm=mask[i].copy();fm[fit_mask] |= 1
+                out.append(dict(position=float(slit['fiberid'][i]),spectrograph=row['spectrograph'],wave=wave,
+                    flux=flux[i]*common.FACTOR-row['star_coef']@spline,ivar=ivar[i]/common.FACTOR**2,mask=fm,
+                    designs=channel_tensors(r.model(label),row['coef'],block_templates[label],matrices[label])))
+            return out
+
+        def fit_blocks(samples):
+            blocks={}
+            for spectrograph in sorted(set(slit['spectrographid'])):
+                mine=[s for s in samples if s['spectrograph']==spectrograph]
+                domain=np.asarray(slit['fiberid'])[slit['spectrographid']==spectrograph]
+                # Coverage refers to the Sky fibers of the usable arms only.
+                expected=np.asarray(slit['fiberid'])[(slit['spectrographid']==spectrograph)&np.isin(telescope,arms)]
+                for ch in FIT_CHANNELS:
+                    coefficient,knots,qa=fit_supported_block(mine,block_templates['Sci'],ch,float(domain.min()),float(domain.max()),slit_count,centered,
+                        offset_roughness,wave_roughness,slit_roughness,reference_prior,expected_positions=expected,edge_count=EDGE_FIBERS)
+                    # Coefficients belong to the template wavelength basis; Science renders must use it too.
+                    blocks[(int(spectrograph),ch)]=dict(coef=coefficient,slit_knots=knots,qa=qa,
+                        wave_knots=np.array(block_templates['Sci'].knot_vectors[ch],float),wave_degree=int(block_templates['Sci'].degrees[ch]))
+            return blocks
+
+        tensor_started=time.perf_counter()
+        clean_samples=samples_of(clean_fits)
+        tensor_seconds=time.perf_counter()-tensor_started
+        sky_fiber_rows=np.flatnonzero(np.isin(telescope,arms)&(slit['fibstatus']==0))
+        history=[];previous=None;contaminated_fits=[]
+        for iteration in range(MAX_BLOCK_FITS if len(contaminated_rows) else 1):
+            started_fit=time.perf_counter()
+            contaminated_fits=list(_mapped(_fit_sky,contaminated_rows,jobs))
+            coefficient_seconds+=time.perf_counter()-started_fit
             tensor_started=time.perf_counter()
-            for row in fiber_rows:
-                if row['spectrograph']!=spectrograph or not row['usable']:continue
-                i=row['input_row']; model=r.model(row['telescope']); state=block_templates[row['telescope']]
-                fm=mask[i].copy();fm[r.h['MED_FIT_MASK'].data.astype(bool)] |= 1
-                samples.append(dict(position=float(slit['fiberid'][i]),wave=wave,flux=flux[i]*common.FACTOR,
-                    ivar=ivar[i]/common.FACTOR**2,mask=fm,designs=channel_tensors(model,row['coef'],state,matrices[row['telescope']])))
+            samples=clean_samples+samples_of(contaminated_fits)
             tensor_seconds+=time.perf_counter()-tensor_started
-            domain=np.asarray(slit['fiberid'])[slit['spectrographid']==spectrograph]
-            sky_domain=(slit['spectrographid']==spectrograph)&np.isin(np.char.strip(np.asarray(slit['telescope']).astype(str)),list(common.SKY_ARMS))
-            expected=np.asarray(slit['fiberid'])[sky_domain]
-            for ch in FIT_CHANNELS:
-                coefficient,knots,qa=fit_supported_block(samples,block_templates['Sci'],ch,float(domain.min()),float(domain.max()),slit_count,centered,
-                    offset_roughness,wave_roughness,slit_roughness,reference_prior,expected_positions=expected)
-                # Coefficients belong to the template wavelength basis; Science renders must use it too.
-                blocks[(int(spectrograph),ch)]=dict(coef=coefficient,slit_knots=knots,qa=qa,
-                    wave_knots=np.array(block_templates['Sci'].knot_vectors[ch],float),wave_degree=int(block_templates['Sci'].degrees[ch]))
-                LOG.info('SP%s %s: %s fibers; chi2/pixel %.3f; constraints %.2g / %.2g',spectrograph,ch,len(samples),qa['chi2_per_pixel'],qa['normalization_error'],qa['centroid_error'])
-                if not qa['adopted']:LOG.warning('SP%s %s: reference LSF adopted: %s',spectrograph,ch,qa['fallback_reason'])
+            blocks=fit_blocks(samples);_WORK['blocks']=blocks
+            width=np.concatenate([block_fwhm(blocks,templates['Sci'],slit,sky_fiber_rows,wave,ch,SETTINGS.fwhm_probes)[1] for ch in FIT_CHANNELS],axis=1)
+            change=np.nan if previous is None else float(np.nanmax(np.abs(width/previous-1)))
+            history.append(dict(block_fit=iteration+1,fibers=len(samples),max_relative_fwhm_change=change,
+                adopted=[f'SP{sp}{ch}' for (sp,ch),b in blocks.items() if b['qa']['adopted']]))
+            LOG.info('Block fit %s: %s fibers; Sky FWHM change %.4f',iteration+1,len(samples),change)
+            if not len(contaminated_rows) or (previous is not None and change<FWHM_TOLERANCE):break
+            previous=width
+        converged=not len(contaminated_rows) or (len(history)>1 and history[-1]['max_relative_fwhm_change']<FWHM_TOLERANCE)
+        if not converged:LOG.warning('Block LSF did not settle within %s block fits',MAX_BLOCK_FITS)
+        fiber_rows=clean_fits+contaminated_fits
+        guard_rows=np.flatnonzero(np.isin(telescope,['Sci',*arms])&(slit['fibstatus']==0))
+        apply_fwhm_guard(blocks,templates,block_templates['Sci'],slit,guard_rows,wave,slit_count)
+        for (spectrograph,ch),block in blocks.items():
+            qa=block['qa']
+            LOG.info('SP%s %s: %s fibers; chi2/pixel %.3f; FWHM/median: Sci %.3f, largest deviation %.3f',spectrograph,ch,qa['n_fibers'],
+                qa['chi2_per_pixel'],qa['fwhm_ratio_median_Sci'],qa['fwhm_guard_max_deviation'])
+            if not qa['adopted']:LOG.warning('SP%s %s: reference LSF adopted: %s',spectrograph,ch,qa['fallback_reason'])
         block_timing=dict(total_seconds=time.perf_counter()-block_started,coefficient_seconds=coefficient_seconds,
             tensor_seconds=tensor_seconds,normal_seconds=sum(b['qa']['normal_seconds'] for b in blocks.values()),
             solve_seconds=sum(b['qa']['solve_seconds'] for b in blocks.values()),df_seconds=sum(b['qa']['df_seconds'] for b in blocks.values()))
@@ -240,8 +338,9 @@ def run(input_path, *, output=None, seed=None, ensemble=None, gaia_dir=None, job
         product.append(fits.ImageHDU(np.stack([v['coef'] for v in blocks.values()]),name='BLOCK_LSF_COEF'))
         product.append(fits.ImageHDU(np.stack([v['slit_knots'] for v in blocks.values()]),name='BLOCK_SLIT_KNOTS'))
         product.append(fits.ImageHDU(np.stack([v['wave_knots'] for v in blocks.values()]),name='BLOCK_WAVE_KNOTS'))
-        fiber_table=Table(rows=fiber_rows) if fiber_rows else Table(names=['input_row','fiberid','spectrograph','telescope','coef','status','usable','reason'],
-            dtype=['i8','i8','i8','U8',('f8',(len(r.model('Sci').design_names),)),'U24','bool','U128'])
+        fiber_table=Table(rows=fiber_rows) if fiber_rows else Table(names=['input_row','fiberid','spectrograph','telescope','category','gaia_ratio',
+            'coef','star_coef','status','reduced_chi2','usable','reason'],dtype=['i8','i8','i8','U8','U12','f8',('f8',(len(r.model('Sci').design_names),)),
+            ('f8',(len(spline),)),'U24','f8','bool','U128'])
         product.append(fits.BinTableHDU(fiber_table,name='SKY_FIBER_COEF'))
         provenance=deepcopy(r.provenance)
         for label in common.SKY_ARMS:provenance['median_fits'][label]['failed']=label in failed
@@ -259,14 +358,23 @@ def run(input_path, *, output=None, seed=None, ensemble=None, gaia_dir=None, job
                 regularization=dict(offset_roughness=offset_roughness,wave_roughness=wave_roughness,slit_roughness=slit_roughness,reference_prior=reference_prior,
                     scaling='mean diagonal of native-IVAR data Hessian; coefficient second differences; prior target: projected Science median LSF'),
                 fit_sky_fibers=fit_sky_fibers,
-                fiber_coefficients='individual full-component QP, fixed telescope-median LSF and O2 temperature' if fit_sky_fibers else 'fixed telescope-median component coefficients; no individual Sky-fiber fit',
+                sky_fiber_selection=dict(eligibility='io.eligible_fibers of the usable arms',clean_max_gaia_ratio=SKY_CLEAN_RATIO,
+                    exclude_above_gaia_ratio=SKY_EXCLUDE_RATIO,gaia_ratio='Gaia G flux / observed G flux (GAIA extension of the preparation)',counts=counts),
+                fiber_coefficients='clean: '+('individual full-component QP, fixed telescope-median LSF and O2 temperature' if fit_sky_fibers else 'fixed telescope-median component coefficients')
+                +'; contaminated: Moon, Zodi and diffuse fixed at the telescope median, line families refitted, plus a nonnegative star spline that enters the block fit as a fixed term',
+                star_spline=dict(knot_spacing_angstrom=STAR_KNOT_SPACING,basis_functions=len(spline),degree=3,sign='nonnegative',units='internal 1e14 scaling'),
+                iteration=dict(max_block_fits=MAX_BLOCK_FITS,fwhm_tolerance=FWHM_TOLERANCE,
+                    rule='contaminated fibers refitted with the block LSF at the fiber until the Sky-fiber FWHM changes by less than the tolerance'),
+                fwhm_guard=dict(max_relative_deviation=FWHM_GUARD,
+                    rule='block FWHM / median FWHM of the fiber telescope type (Sci, SkyE, SkyW) at every fiber and R/Z pixel of the spectrograph; beyond: reference fallback'),
                 fit_weights='native observed IVAR and input/protected-line masks; 5 A trimmed channel edges',
                 science_lsf='R/Z from supported SkyE/SkyW blocks; unsupported entire blocks use the projected Science-median reference',
                 coverage_policy='channel-valid fibers only; >=2*slit_basis distinct positions; full slit rank and condition <=1000; '
-                'Sky convex hull covers full spectrograph domain; maximum gap <=2*maximum physical Sky-fiber gap; '
-                'otherwise entire-block Science-median reference fallback; solver failures also use reference fallback',
+                f'a used fiber among the {EDGE_FIBERS} outermost Sky fibers of the usable arms at each slit end; maximum gap <=2*maximum physical Sky-fiber gap of the usable arms; '
+                'otherwise entire-block Science-median reference fallback; solver failures and the FWHM guard also use reference fallback',
                 sky_fiber_model='SkyE/SkyW rows: telescope median decomposition rendered with the block R/Z surface at the fiber and the survey B LSF of the fiber; '
                 'FLUX is a residual of the fibers that build the LSF and the median, not an independent test'),
+            block_iterations=dict(history=history,converged=converged),
             block_code_sha256={p.name:common.sha256(p) for p in Path(__file__).parent.glob('*.py')},
             elapsed_seconds=time.perf_counter()-started)
         if execution_metadata is not None:provenance['cli_run']=deepcopy(execution_metadata)
@@ -274,6 +382,15 @@ def run(input_path, *, output=None, seed=None, ensemble=None, gaia_dir=None, job
         if 'reliability' in provenance.get('prediction_diagnostics',{}):
             set_prediction_reliability(product[0].header,int(np.asarray(provenance['prediction_diagnostics']['reliability']).ravel()[0]))
         product[0].header['SKYMETH']='skyml-block'; product[0].header['LSFCENT']=centered; product[0].header['BLOCKCH']='RZ'
+        header=product[0].header
+        for key,c in (('SKYNCLN','clean'),('SKYNCON','contaminated'),('SKYNEXC','excluded')):
+            header[key]=(counts[c],f'block LSF Sky fibers: {c} (Gaia ratio)')
+        header['BLKFITS']=(len(history),'block LSF fits (iterations)');header['BLKCONV']=(bool(converged),'block LSF settled')
+        for (sp,ch),block in blocks.items():
+            for label,code in FWHM_TYPES:
+                for prefix,name,text in (('FWM','median','median'),('FWX','max_deviation','max |x-1| of')):
+                    value=block['qa'][f'fwhm_ratio_{name}_{label}']
+                    if np.isfinite(value):header[f'{prefix}{sp}{ch}{code}']=(round(value,5),f'SP{sp} {ch} {label}: {text} FWHM block/median')
         try:
             publish(lvmsframe_layout(product,output,input_path),output,0o644,overwrite=overwrite)
         finally:
