@@ -77,6 +77,11 @@ def test_rows_are_added_to_the_tables_of_a_name_and_read_back(tables, monkeypatc
     found, _ = ionosphere.context_from_tables(**{k: v for k, v in zip(
         ("mjd", "alt_by_role", "az_by_role"), pointing([60000.2, 60000.5], [60.0, 60.0]).values(), strict=True)})
     assert found.tolist() == [True, False]
+    query = pointing([60000.2, 60000.2, 60000.2], [60.0, 60.05, 61.0])  # same exposure, site shift, other pointing
+    found, rows = ionosphere.context_from_tables(query["obstime_mjd"], query["alt"], query["az"], expnum=[2, 2, 2])
+    assert found.tolist() == [True, True, False] and ionosphere._bundled_tables()["expnum"][rows].tolist() == [2, 2]
+    other = ionosphere.context_from_tables(query["obstime_mjd"], query["alt"], query["az"], expnum=[9, 9, 9])
+    assert not other[0].any()
     assert iono_corpus.stored()["obstime_mjd"].tolist() == [60000.1, 60000.2, 60000.3]
 
 

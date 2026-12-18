@@ -64,3 +64,18 @@ def test_moon_fli_consistent_with_phase():
     elong = get_body("moon", t, location=data._lco_earth_location()).separation(get_sun(t)).deg
     np.testing.assert_allclose((1.0 - np.cos(np.deg2rad(ph))) / 2.0,
                                (1.0 - np.cos(np.deg2rad(elong))) / 2.0, atol=1e-6)
+
+
+def test_site_is_the_lvm_site_of_lvmdrp():
+    constants = pytest.importorskip("lvmdrp.core.constants")
+    from sky_decomp import moon_zodi_model
+    for site in (data._lco_earth_location(), moon_zodi_model.LCO):
+        _assert_lvm_site(site, constants)
+
+
+def _assert_lvm_site(site, constants):
+    from astropy.coordinates import Latitude, Longitude
+    assert site.lat.deg == pytest.approx(Latitude(constants.LVM_LAT, unit=u.deg).deg, abs=1e-9)
+    assert site.lon.deg == pytest.approx(Longitude(constants.LVM_LON, unit=u.deg, wrap_angle=180 * u.deg).deg,
+                                         abs=1e-9)
+    assert site.height.to_value(u.m) == pytest.approx(constants.LVM_ELEVATION, abs=1e-6)

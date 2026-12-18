@@ -66,6 +66,22 @@
 
 ### Fixed
 
+- LVM site and exposure-number lookup of the context tables (2026-12-18).
+  - Site: `mlp_predictor.data._lco_earth_location` read astropy's site registry (`EarthLocation.of_site`) and,
+    when that failed, silently used other coordinates. The pipeline held five different LCO positions. All now use
+    the LVM site of `lvmdrp.core.constants` (29.0146 S, 70.6926 W, 2380 m): `ionosphere.LCO_*` (alt/az, pierce
+    points, bubble QA) and `sky_decomp.moon_zodi_model.LCO`. A test checks both against lvmdrp. The new site moves
+    telescope alt/az by at most 0.014 deg from the astropy registry site.
+  - Lookup: `ionosphere.context_from_tables` took a row by obstime and required all three arms' alt/az within
+    0.001 deg. It now takes the row by exposure number (`expnum` from the corpus table next to each context
+    table), or by obstime where no number is given, and requires each arm's direction within 0.1 deg on the sky. A
+    stand-in sky arm (degrees away) still finds no row. SkyML passes the exposure number through
+    `inference.build_triplet_from_pointings(expnum=...)`; `prepare-context` classifies by it.
+  - Cause: on Utah, with 60 parallel processes, the registry read failed for 1582 of 21599 exposures; their alt/az
+    moved by 0.01-0.5 deg, the lookup missed, and the computation of the context stopped on the missing `pymsis`.
+    With this change 1671 of the 1672 failed exposures of that run find their row (8975 is not in the tables).
+  - The stored context values were computed for the registry site; they are kept.
+
 - Own-airmass sky medians carried through training and SkyML (2026-12-10). Stacks built since 2026-12-01 have
   their SkyE / SkyW rows at the extinction correction of their own airmass (`SKYEXT = 'OWN'`); the CFrames still
   have them at the Science airmass. Two places assumed the old convention:

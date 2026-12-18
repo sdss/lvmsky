@@ -101,6 +101,7 @@ def build_triplet_from_pointings(
     bubble_prior=False,
     roti=False,
     verbose=True,
+    expnum=None,
 ) -> dict:
     """Build a triplet dict with 39-dim per-arm ctx from minimal inputs.
 
@@ -129,6 +130,9 @@ def build_triplet_from_pointings(
         east/west assignment for the ``ew`` context feature.  Defaults to
         ('SKYE', 'SKYW') — this only affects the sign of a single ctx dim
         and its impact on predictions is small.
+    expnum:
+        Optional per-row exposure numbers: the bundled context tables are
+        then read by exposure number instead of obstime.
     context_columns:
         Override the default 28-feature base list.  Must be a subset of what
         ``mlp_predictor.data`` knows how to compute; see
@@ -206,6 +210,8 @@ def build_triplet_from_pointings(
         "near_ra": n1_ra,       "near_dec": n1_dec,
         "far_ra":  f1_ra,       "far_dec":  f1_dec,
     }
+    if expnum is not None:  # the context tables are read by exposure number
+        triplet["expnum"] = np.broadcast_to(np.asarray(expnum, dtype=np.int64), obstime_mjd.shape).copy()
     data._augment_triplet_with_ecliptic(triplet, force=True)
     data._augment_triplet_with_physics_priors(triplet, force=True)
     if moon_model_inputs:
@@ -590,6 +596,7 @@ def predict_sky_from_minimal_inputs(
         thermosphere_extra=any(str(n) in data.THERMOSPHERE_EXTRA_NAMES for n in ensemble["ctx_names"]),
         bubble_prior=any(str(n) in data.BUBBLE_PRIOR_NAMES for n in ensemble["ctx_names"]),
         roti=any(str(n) in data.ROTI_NAMES for n in ensemble["ctx_names"]),
+        expnum=expnum,
     )
     _need = [n for n in ensemble["ctx_names"]
              if n not in triplet["ctx_names"] and n not in data.SKY_LINE_NAMES + data.OI6300_MODEL_NAMES]

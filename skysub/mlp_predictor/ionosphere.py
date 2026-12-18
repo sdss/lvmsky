@@ -31,7 +31,9 @@ from scipy.interpolate import RegularGridInterpolator
 
 IPP_HEIGHT_KM = 285.0  # same F-region layer as data.LAYER_HEIGHTS_KM['ionospheric_red']
 EARTH_RADIUS_KM = 6371.0
-LCO_LAT_DEG, LCO_LON_DEG = -29.00889, -70.68992
+# The LVM site, as lvmdrp.core.constants LVM_LAT = '29.0146S', LVM_LON = '70.6926W', LVM_ELEVATION = 2380.0 m
+# (sky_decomp/tests/test_context_geometry.py checks them against lvmdrp). Every alt/az and pierce point uses it.
+LCO_LAT_DEG, LCO_LON_DEG, LCO_HEIGHT_M = -29.0146, -70.6926, 2380.0
 TELESCOPES = ('sci', 'skye', 'skyw')
 _SKYSUB = Path(__file__).resolve().parents[1]
 CACHE_DIR = Path(os.environ.get('LVMSKY_IONEX_DIR', _SKYSUB / 'ionosphere_cache'))
@@ -368,25 +370,50 @@ def _bundled_tables():
         return None
     keys = [k for k in tables[0] if np.ndim(tables[0][k]) == 1 and k != 'source_meta']
     merged = {k: np.concatenate([t[k] for t in tables]) for k in keys}
+    merged['expnum'] = np.concatenate([_table_expnum(p, t['obstime_mjd'])
+                                       for p, t in zip(sorted(CONTEXT_TABLE_DIR.glob('*.npz')), tables)])
     order = np.argsort(merged['obstime_mjd'], kind='stable')
     return {k: v[order] for k, v in merged.items()}
 
 
-def context_from_tables(mjd, alt_by_role, az_by_role, tol_deg=1e-3):
-    """Rows of the bundled tables matching each query row by obstime and by all three arms' alt/az.
+def _table_expnum(path, obstime_mjd):
+    """Exposure numbers of the rows of the context table ``path``, from its corpus table; -1 where it has none."""
+    corpus = CONTEXT_TABLE_DIR / 'corpus' / path.name.replace('iono_ctx_', 'iono_corpus_', 1)
+    if not corpus.exists():
+        return np.full(len(obstime_mjd), -1, np.int64)
+    c = np.load(corpus, allow_pickle=False)
+    number = dict(zip(c['obstime_mjd'].tolist(), c['expnum'].tolist()))
+    return np.array([number.get(m, -1) for m in np.asarray(obstime_mjd).tolist()], np.int64)
 
-    Returns ``(found, table_rows)``: a boolean mask over the queries and, for the found ones, their table row index.
+
+# Largest angle on the sky between a query direction and the stored one. The table geometry was computed for a
+# site 1.5 km from the LVM site (up to 0.014 deg); a different pointing (a stand-in sky arm) differs by degrees.
+GEOMETRY_TOL_DEG = 0.1
+
+
+def context_from_tables(mjd, alt_by_role, az_by_role, expnum=None, tol_deg=GEOMETRY_TOL_DEG):
+    """Rows of the bundled tables for each query exposure, by exposure number, or by obstime without numbers.
+
+    A row is kept only when all three arms' alt/az agree within ``tol_deg``. Returns ``(found, table_rows)``: a
+    boolean mask over the queries and, for the found ones, their table row index.
     """
     tab = _bundled_tables()
     mjd = np.asarray(mjd, np.float64)
     if tab is None:
         return np.zeros(mjd.size, bool), np.zeros(0, int)
-    pos = np.clip(np.searchsorted(tab['obstime_mjd'], mjd), 0, tab['obstime_mjd'].size - 1)
-    found = np.abs(tab['obstime_mjd'][pos] - mjd) < 1e-9
-    for role in ROLES:
-        dalt = np.abs(tab[f'{role}_alt'][pos] - np.asarray(alt_by_role[role]))
-        daz = np.abs((tab[f'{role}_az'][pos] - np.asarray(az_by_role[role]) + 180.0) % 360.0 - 180.0)
-        found &= (dalt < tol_deg) & (daz < tol_deg)
+    if expnum is not None:
+        number = np.broadcast_to(np.asarray(expnum, np.int64), mjd.shape)
+        order = np.argsort(tab['expnum'], kind='stable')
+        pos = order[np.clip(np.searchsorted(tab['expnum'][order], number), 0, order.size - 1)]
+        found = (tab['expnum'][pos] == number) & (number >= 0)
+    else:
+        pos = np.clip(np.searchsorted(tab['obstime_mjd'], mjd), 0, tab['obstime_mjd'].size - 1)
+        found = np.abs(tab['obstime_mjd'][pos] - mjd) < 1e-9
+    for role in ROLES:  # angle on the sky between the stored and the queried direction
+        a1, z1 = np.radians(tab[f'{role}_alt'][pos].astype(np.float64)), np.radians(tab[f'{role}_az'][pos])
+        a2, z2 = np.radians(np.asarray(alt_by_role[role], np.float64)), np.radians(np.asarray(az_by_role[role]))
+        cos = np.sin(a1) * np.sin(a2) + np.cos(a1) * np.cos(a2) * np.cos(z1 - z2)
+        found &= np.degrees(np.arccos(np.clip(cos, -1.0, 1.0))) < tol_deg
     return found, pos[found]
 
 

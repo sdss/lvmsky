@@ -131,7 +131,7 @@ def classify(p):
     """Which exposures are stored, can be stored (``new``), or cannot: ``low`` altitude, ``clash`` of time."""
     _, _, ionosphere, _, _ = _mlp()
     mjd = p["obstime_mjd"]
-    stored, _ = ionosphere.context_from_tables(mjd, p["alt"], p["az"])
+    stored, _ = ionosphere.context_from_tables(mjd, p["alt"], p["az"], expnum=p.get("expnum"))
     low = np.any([p["alt"][r] < ionosphere.MIN_TABLE_ALT_DEG for r in ionosphere.ROLES], axis=0)
     table = ionosphere._bundled_tables()
     clash = np.zeros(mjd.size, bool)

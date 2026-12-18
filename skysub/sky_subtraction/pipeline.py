@@ -377,7 +377,8 @@ def plasma_bubble_qa(header, settings=SETTINGS, download=True, near=None):
 
     try:
         when = Time(str(header['OBSTIME']).strip(), scale='utc')
-        site = EarthLocation(lat=ionosphere.LCO_LAT_DEG * u.deg, lon=ionosphere.LCO_LON_DEG * u.deg, height=2380 * u.m)
+        site = EarthLocation(lat=ionosphere.LCO_LAT_DEG * u.deg, lon=ionosphere.LCO_LON_DEG * u.deg,
+                             height=ionosphere.LCO_HEIGHT_M * u.m)
         ipp, alt = {}, {}
         for label in TELESCOPES:
             ra, dec = adapter.telescope_coords(header, label)

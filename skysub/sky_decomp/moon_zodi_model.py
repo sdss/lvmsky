@@ -50,10 +50,11 @@ SOLAR_ASSET = (
 MOON_ALBEDO_ASSET = "eso_skycalc_rolo_moon_albedo.dat"
 ZODIACAL_LIGHT_ASSET = "eso_skycalc_leinert_zodiacal_light.dat"
 
+# The LVM site, as lvmdrp.core.constants (LVM_LAT, LVM_LON, LVM_ELEVATION); same as mlp_predictor.ionosphere.LCO_*.
 LCO = EarthLocation.from_geodetic(
-    lon=-70.6920 * u.deg,
-    lat=-29.0089 * u.deg,
-    height=2281.0 * u.m,
+    lon=-70.6926 * u.deg,
+    lat=-29.0146 * u.deg,
+    height=2380.0 * u.m,
 )
 
 DEFAULT_DATA_ROOT = Path(__file__).resolve().parent / "data"

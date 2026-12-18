@@ -215,21 +215,15 @@ _LCO_EARTHLOCATION = None
 
 
 def _lco_earth_location():
-    """LCO EarthLocation, cached at first use."""
+    """The LVM site (``ionosphere.LCO_*``, the values of lvmdrp.core.constants), cached at first use."""
     global _LCO_EARTHLOCATION
-    if _LCO_EARTHLOCATION is not None:
-        return _LCO_EARTHLOCATION
-    from astropy.coordinates import EarthLocation
-    import astropy.units as u
-    try:
-        _LCO_EARTHLOCATION = EarthLocation.of_site('Las Campanas Observatory')
-    except Exception:
-        # Fallback to published LCO coordinates (Baade / du Pont site).
-        _LCO_EARTHLOCATION = EarthLocation(
-            lat=-29.00889 * u.deg,
-            lon=-70.68992 * u.deg,
-            height=2380.0 * u.m,
-        )
+    if _LCO_EARTHLOCATION is None:
+        import astropy.units as u
+        from astropy.coordinates import EarthLocation
+
+        from . import ionosphere
+        _LCO_EARTHLOCATION = EarthLocation(lat=ionosphere.LCO_LAT_DEG * u.deg, lon=ionosphere.LCO_LON_DEG * u.deg,
+                                           height=ionosphere.LCO_HEIGHT_M * u.m)
     return _LCO_EARTHLOCATION
 
 
@@ -4028,7 +4022,7 @@ def _augment_triplet_with_ionosphere(triplet, force=True):
     raw = {r: {f: np.full(n, np.nan) for f in set(_IONOSPHERE_SOURCE.values())} for r in roles}
     conj, source = np.full(n, np.nan), np.empty(n, dtype='<U4')
 
-    found, rows = ionosphere.context_from_tables(mjd, alt, az)
+    found, rows = ionosphere.context_from_tables(mjd, alt, az, expnum=triplet.get('expnum'))
     if found.any():
         tab = ionosphere._bundled_tables()
         for r in roles:
@@ -4101,7 +4095,7 @@ def _augment_triplet_with_thermosphere(triplet, force=True, extra=False):
     az = {r: np.degrees(np.arctan2(ctx[r][:, idx['az_sin']], ctx[r][:, idx['az_cos']])) % 360.0 for r in roles}
     n = mjd.size
     raw = {r: {f: np.full(n, np.nan) for f in _THERMOSPHERE_SOURCE.values()} for r in roles}
-    found, rows = ionosphere.context_from_tables(mjd, alt, az)
+    found, rows = ionosphere.context_from_tables(mjd, alt, az, expnum=triplet.get('expnum'))
     tab = thermosphere.bundled_table() if found.any() else None
     if tab is None:
         found[:] = False
@@ -4180,7 +4174,7 @@ def _augment_triplet_with_roti(triplet, force=True):
     alt = {r: ctx[r][:, idx['alt']] for r in ctx}
     az = {r: np.degrees(np.arctan2(ctx[r][:, idx['az_sin']], ctx[r][:, idx['az_cos']])) % 360.0 for r in ctx}
     raw = {r: np.full((mjd.size, 3), np.nan) for r in ctx}
-    found, rows = ionosphere.context_from_tables(mjd, alt, az)
+    found, rows = ionosphere.context_from_tables(mjd, alt, az, expnum=triplet.get('expnum'))
     tab = roti.bundled_table() if found.any() else None
     if tab is None:
         found[:] = False
