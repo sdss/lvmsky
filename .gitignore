@@ -125,3 +125,8 @@ analysis/sky_multifiber_method_discussion/59750_median_lsf_coefficient_metrics.c
 .kiro/
 figures*/
 lsf_calibration/
+geocoronal_cache/
+*.png
+*.csv
+*.fits
+skysub/geocoronal_context_model.pt

@@ -118,8 +118,10 @@ def build_geocoronal_database(DIR_redux, ver, rebuild_all=True,verbose=False):
             s=shadow_calc()
 
             for dd in drpall_geocoronal:
-                time = Time(dd['obstime'],format='isot', scale='utc')
-                jj = time.jd
+                # shadow_calc builds its Skyfield time with tt_jd, so it needs Terrestrial Time (UTC + ~69 s), and the geometry
+                # belongs at the middle of the exposure; obstime is the UTC start
+                time = Time(dd['obstime'],format='isot', scale='utc') + 0.5 * float(dd['exptime']) * u.s
+                jj = time.tt.jd
 
                 cc = SkyCoord(dd['skye_ra'],dd['skye_dec'],frame='icrs',unit=u.deg)
                 s.set_coordinates(cc.ra.deg,cc.dec.deg)
@@ -260,6 +262,9 @@ def create_geocoronal_global_model(ver):
     obsT = Time(drpall_geo['obstime'],format='isot', scale='utc') 
     time = obsT.jd % 1 * 24 
     time[time>0]-=24
+    # the night of an exposure follows from its observation time alone: the integer JD changes at UT noon, so the evening
+    # and the morning of one LCO night share it (no MJD is used)
+    drpall_geo['night'] = np.floor(obsT.jd)
 
     iis0 =  (drpall_geo['moon_alt'] < 0) & (drpall_geo['geo_baseline'] < 7e-15) & (drpall_geo['geo_baseline'] > 1e-15) & \
             (cgs_to_R(drpall_geo['geo_fluxerr']) < 0.4) #& (drpall_geo['geo_sh_hght']> 500)
@@ -297,6 +302,9 @@ def create_geocoronal_night_models(ver,save_lookup = True):
     obsT = Time(drpall_geo['obstime'],format='isot', scale='utc') 
     time = obsT.jd % 1 * 24 
     time[time>0]-=24
+    # the night of an exposure follows from its observation time alone: the integer JD changes at UT noon, so the evening
+    # and the morning of one LCO night share it (no MJD is used)
+    drpall_geo['night'] = np.floor(obsT.jd)
 
     sunset = (time < -7.5) 
     dawn = (time >= -7.5)
@@ -313,20 +321,20 @@ def create_geocoronal_night_models(ver,save_lookup = True):
         #low errors on the geocoronal line fit
         iis0 =  (drpall_geo['moon_fli'] < 0.2) & (drpall_geo['geo_baseline'] < 7e-15) & (drpall_geo['geo_baseline'] > 1e-15) & \
                 (cgs_to_R(drpall_geo['geo_fluxerr']) < 0.4) & \
-                ss & (drpall_geo['geo_sh_hght'] < 15000) #& (t0['mjd']<60400)
+                ss & (drpall_geo['geo_sh_hght'] < 15000)
 
         # use only data where the moon is completely down?
 #        iis0 =  (drpall_geo['moon_alt'] < 0) & (drpall_geo['geo_baseline'] < 7e-15) & (drpall_geo['geo_baseline'] > 1e-15) & \
 #                (cgs_to_R(drpall_geo['geo_fluxerr']) < 0.4) & \
-#                ss & (drpall_geo['geo_sh_hght'] < 15000) #& (t0['mjd']<60400)
+#                ss & (drpall_geo['geo_sh_hght'] < 15000)
 
         t = drpall_geo[iis0]
 
         # Count the number of measurements for each unique night
-        night_counts = Counter(t['mjd'])
+        night_counts = Counter(t['night'])
 
         # Create a boolean array: True if a night has more than 3 measurements, otherwise False
-        night_has_more_than_5 = np.array([night_counts[n] > 5 for n in t['mjd']])
+        night_has_more_than_5 = np.array([night_counts[n] > 5 for n in t['night']])
 
 
         iis =  night_has_more_than_5 
@@ -337,7 +345,7 @@ def create_geocoronal_night_models(ver,save_lookup = True):
         y_err = cgs_to_R(sub['geo_fluxerr'].data)
         y_res = y_all * np.nan
 
-        nights = sub['mjd'].data    
+        nights = sub['night'].data    
 
         # Step 1: Get the unique values of nights
         unique_nights = np.unique(nights)
@@ -376,7 +384,7 @@ def create_geocoronal_night_models(ver,save_lookup = True):
         if (ii == 0):
             for i,night in enumerate(unique_nights):
                 if fitted_r0[i] < 50:
-                    lookup_table_start[night] = {'mjd':night, 
+                    lookup_table_start[night] = {'night':night, 
                                                  'fitted_tau':fitted_tau, 
                                                  'fitted_r0':fitted_r0[i], 
                                                  'fitted_rbgr':fitted_rbgr[i], 
@@ -387,7 +395,7 @@ def create_geocoronal_night_models(ver,save_lookup = True):
         if (ii == 1):
             for i,night in enumerate(unique_nights):
                 if fitted_r0[i] < 50:
-                    lookup_table_end[night] = {'mjd':night, 
+                    lookup_table_end[night] = {'night':night, 
                                                'fitted_tau':fitted_tau, 
                                                'fitted_r0':fitted_r0[i], 
                                                'fitted_rbgr':fitted_rbgr[i], 
@@ -427,7 +435,7 @@ def create_geocoronal_night_models(ver,save_lookup = True):
 
                 iis0 =  (drpall_geo['moon_alt']<0) & (drpall_geo['geo_baseline'] > 1e-15) & \
                         (cgs_to_R(drpall_geo['geo_fluxerr']) < 0.4) & \
-                        ss & (drpall_geo['geo_sh_hght']< 15000) & (drpall_geo['mjd']==nn)
+                        ss & (drpall_geo['geo_sh_hght']< 15000) & (drpall_geo['night']==nn)
 
                 t = drpall_geo[iis0]
                 x_all = t['geo_sh_hght']
@@ -456,12 +464,12 @@ def predict_geocoronal(ver, obstime, sh,force_neighbors=False, force_global=Fals
 # ver = '1.1.0'
 # obstime = '2023-11-08T02:15:23.174'  # format='isot', in UTC
 # sh = 968.6                           # in km
-# force_neighbors = True               # uses the lookup table fits from neighboring nights
+# force_neighbors = True               # uses only the lookup table fits from neighboring nights, never the target night itself
 # force_global = True                  # forces it to use only simple the global model
 # create_lookup_table = True           # forces it to create the lookup table (takes a few seconds)
 # 
 # returns: 
-# model_geocoronal            # the modeled geocoronal value in erg/s/cm^2/arcsec^2
+# model_geocoronal            # the modeled geocoronal Halpha in Rayleighs (1 R = 5.661e-18 erg/s/cm^2/arcsec^2)
 # quality_flag                # 1 = global model, 2 = neighboring nights, 3 = model from specific night
 
     if force_global:
@@ -477,7 +485,7 @@ def predict_geocoronal(ver, obstime, sh,force_neighbors=False, force_global=Fals
     
     obsT = Time(obstime,format='isot', scale='utc') 
     tt = obsT.jd % 1 * 24 
-    nn = np.floor(obsT.mjd)
+    nn = np.floor(obsT.jd)           # night key from the observation time: the integer JD changes at UT noon
     model_geocoronal = np.nan
 
     if sh > 15000:
@@ -507,7 +515,7 @@ def predict_geocoronal(ver, obstime, sh,force_neighbors=False, force_global=Fals
         fitted_tau_arr=[]
         fitted_r0_arr=[]
         fitted_rbgr_arr=[]
-        nn_arr = [nn+i for i in range(-2,3)]
+        nn_arr = [nn+i for i in range(-2,3) if not (force_neighbors and i == 0)]
         for nn1 in nn_arr:
             if nn1 in lookup_table:    
                 fitted_tau_arr.append(lookup_table[nn1]['fitted_tau'])
@@ -518,7 +526,7 @@ def predict_geocoronal(ver, obstime, sh,force_neighbors=False, force_global=Fals
             fitted_r0 = np.median(np.array(fitted_r0_arr))
             fitted_rbgr = np.median(np.array(fitted_rbgr_arr))
         else:
-            nn_arr = [nn+i for i in range(-5,6)]
+            nn_arr = [nn+i for i in range(-5,6) if not (force_neighbors and i == 0)]
             fitted_tau_arr=[]
             fitted_r0_arr=[]
             fitted_rbgr_arr=[]
@@ -532,7 +540,7 @@ def predict_geocoronal(ver, obstime, sh,force_neighbors=False, force_global=Fals
                 fitted_r0 = np.median(np.array(fitted_r0_arr))
                 fitted_rbgr = np.median(np.array(fitted_rbgr_arr))
             else:
-                nn_arr = [nn+i for i in range(-50,51)]
+                nn_arr = [nn+i for i in range(-50,51) if not (force_neighbors and i == 0)]
                 fitted_tau_arr=[]
                 fitted_r0_arr=[]
                 fitted_rbgr_arr=[]
