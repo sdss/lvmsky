@@ -174,20 +174,25 @@ def local_time_season(far):
     return np.column_stack((time, season, time[:, None] * season))
 
 
-def best_design(far):
+def best_design(far, *, f107_stats=None):
     """Design matrices of the adopted model: the log amplitude depends on local time, season and F10.7; the log density scale on
     F10.7, local time and season (previous-day and trailing 81-day F10.7, standardized)."""
     time = far.t_mid.to_numpy() / 4
     season = far[["doy_sin", "doy_cos"]].to_numpy()
-    f107 = np.column_stack((zscore(far.f107_lag1), zscore(far.f107_t81)))
+    values = far[["f107_lag1", "f107_t81"]].to_numpy()
+    if f107_stats is None:
+        f107 = np.column_stack((zscore(values[:, 0]), zscore(values[:, 1])))
+    else:
+        center, scale = f107_stats
+        f107 = (values - center) / scale
     return np.column_stack((local_time_season(far), f107)), np.column_stack((f107, time, season))
 
 
-def column_fit(far, rays, x_amp, x_scale, *, scatter=None, cascade=None, solar_column="eve_interp"):
+def column_fit(far, rays, x_amp, x_scale, *, scatter=None, cascade=None, solar_column="eve_interp", fit_all=False):
     """Fit the hydrogen column in night-grouped folds (`far.fold`), the log amplitude and the log density scale linear in
     x_amp and x_scale. `scatter` (tropospheric in-scattering, with a fitted albedo) and `cascade` (Lyman-beta cascade
     fraction) are optional. Returns the same-night total-flux prediction, the geocoronal part, the background and the
-    per-fold parameters."""
+    per-fold parameters. Set fit_all to fit a single set of parameters on all rows."""
     field_design = pd.get_dummies(far.field, dtype=float).to_numpy()
     n_a, n_s, n_f = x_amp.shape[1], x_scale.shape[1], field_design.shape[1]
     n_head = 4 + n_a + n_s
@@ -198,9 +203,13 @@ def column_fit(far, rays, x_amp, x_scale, *, scatter=None, cascade=None, solar_c
     geo, bg = np.empty(len(far)), np.empty(len(far))
     out = []
     flux, err = far.R.to_numpy(), np.hypot(far.R_err.to_numpy(), .25)
-    for fold in np.unique(far.fold):
-        train = np.flatnonzero(far.fold.to_numpy() != fold)
-        test = np.flatnonzero(far.fold.to_numpy() == fold)
+    if fit_all:
+        rows = np.arange(len(far))
+        splits = [(0, rows, rows)]
+    else:
+        folds = far.fold.to_numpy()
+        splits = [(fold, np.flatnonzero(folds != fold), np.flatnonzero(folds == fold)) for fold in np.unique(folds)]
+    for fold, train, test in splits:
         solar = np.log(10) * (far[solar_column].to_numpy() - far[solar_column].iloc[train].median())
 
         def evaluate(p, rows, derivatives=False):
@@ -238,4 +247,5 @@ def column_fit(far, rays, x_amp, x_scale, *, scatter=None, cascade=None, solar_c
         geo[test], bg[test] = evaluate(p, test)
         out.append(dict(fold=fold, log_norm=p[0], log_scale=p[1], gamma=p[2], albedo=p[3],
                         **{f"amp_{i}": v for i, v in enumerate(p[4:4 + n_a])}, **{f"scale_{i}": v for i, v in enumerate(p[4 + n_a:n_head])}))
-    return leave_field_out(far, geo, bg)[0], geo, bg, pd.DataFrame(out)
+    total = geo + bg if fit_all else leave_field_out(far, geo, bg)[0]
+    return total, geo, bg, pd.DataFrame(out)

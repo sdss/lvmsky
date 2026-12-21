@@ -67,9 +67,9 @@ def extinction_factor(x_far, x_sci, wavelength=6562.8):
     return 10.0 ** (0.4 * k * (np.asarray(x_far, dtype=float) - np.asarray(x_sci, dtype=float)))
 
 
-def _load_gfz():
+def _load_gfz(path=None):
     rows = []
-    for line in open(GFZ_DAILY):
+    for line in Path(path or GFZ_DAILY).read_text().splitlines():
         if line.startswith("#") or not line.strip():
             continue
         t = line.split()
@@ -106,15 +106,16 @@ def _lagged(day_src, val, day_exp, lag=1, window=None, min_periods=1):
     return daily.values[pos], np.maximum(age, 0.0)
 
 
-def build_context_table(jd, ra, dec, wham_csv=None, exptime_s=EXPTIME_S):
+def build_context_table(jd, ra, dec, wham_csv=None, exptime_s=EXPTIME_S, *, solar_dir=None):
     """Everything the model needs from an exposure: UT Julian date `jd` and far-arm pointing (ra, dec in degrees).
 
-    Returns a DataFrame with the field, shadow height [km], observing geometry and the solar inputs.  The same function is used for training and for prediction."""
+    Returns a DataFrame with the field, shadow height [km], observing geometry and the solar inputs.
+    Set solar_dir to read refreshed tables with the same filenames as the repository snapshots."""
     import astropy.units as u
     from astropy.coordinates import AltAz, EarthLocation, SkyCoord, get_sun
     from astropy.time import Time
     jd, ra, dec = (np.asarray(v, dtype=float) for v in (jd, ra, dec))
-    jd = jd + 0.5 * exptime_s / 86400.0               # `jd` is the UTC start of the exposure; everything is evaluated at mid-exposure
+    jd = jd + 0.5 * np.asarray(exptime_s, dtype=float) / 86400.0
     out = pd.DataFrame({"jd": jd})
     wham = pd.read_csv(wham_csv or GEO_DIR / "darkest_WHAM_list.csv", skipinitialspace=True)
     idx, sep, _ = SkyCoord(ra * u.deg, dec * u.deg).match_to_catalog_sky(SkyCoord(wham["ra[deg]"].values * u.deg, wham["dec[deg]"].values * u.deg))
@@ -133,13 +134,16 @@ def build_context_table(jd, ra, dec, wham_csv=None, exptime_s=EXPTIME_S):
     day_exp = np.floor(jd - 2440587.5).astype(int)          # UT calendar day of the exposure, from its time alone
     r_au = get_sun(t).distance.to_value(u.au)
     au_corr = -2 * np.log10(r_au)                  # irradiances normalized to 1 AU, scaled to the Earth-Sun distance of the exposure
-    day_g, f107_g = _load_gfz()
+    gfz, lyb, eve = (GFZ_DAILY, LYB_DAILY, EVE_DAILY)
+    if solar_dir is not None:
+        gfz, lyb, eve = (Path(solar_dir) / p.name for p in (gfz, lyb, eve))
+    day_g, f107_g = _load_gfz(gfz)
     a, f1 = _lagged(day_g, f107_g, day_exp, 1, None); b, f2 = _lagged(day_g, f107_g, day_exp, 1, 81, min_periods=20)
     out["f107_lag1"], out["f107_t81"] = a, b
-    ly = pd.read_csv(LYB_DAILY)                    # FISM2 daily model, 102.5-102.6 nm bin (contains Lyman-beta), 1 AU
+    ly = pd.read_csv(lyb)                         # FISM2 daily model, 102.5-102.6 nm bin (contains Lyman-beta), 1 AU
     a, l1 = _lagged(_day_number(ly.date), ly.irr_W_m2_nm.values, day_exp, 1, None); b, l2 = _lagged(_day_number(ly.date), ly.irr_W_m2_nm.values, day_exp, 1, 27, min_periods=10)
     out["lyb_lag1"], out["lyb_27"] = np.log10(a) + au_corr, np.log10(b) + au_corr
-    ev = pd.read_csv(EVE_DAILY)                    # SDO/EVE L3 line integral 102.46-102.70 nm, mW m-2 (LASP Level 3: normalized to 1 AU)
+    ev = pd.read_csv(eve)                         # SDO/EVE L3 line integral 102.46-102.70 nm, mW m-2 at 1 AU
     eint = ev.integral_mW_m2.values.copy()
     eint[(ev.precision.values > 0.5) | (eint < 0.5 * np.nanmedian(eint))] = np.nan      # bad days are gaps, not interpolated
     ok = np.isfinite(eint)                                                  # each daily value sits at noon UT of its day
