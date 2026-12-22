@@ -38,7 +38,6 @@ _ROW = {  # per-exposure columns: unit, source, meaning
     'night_mjd': ('d', 'derived', 'evening MJD of the night, floor(obstime_mjd - 0.5)'),
     'tile_id': ('', 'META', 'tile'),
     'near_is_skye': ('bool', 'META', 'True when SkyE is the near sky telescope (otherwise SkyW)'),
-    'in_training_set': ('bool', 'notebook filters', 'row passes the training filters of the knox corpus (13,682 rows)'),
     'sun_alt': ('deg', 'META', 'Sun altitude at LCO'),
     'sun_alt_conjugate': ('deg', 'ionosphere', 'Sun altitude at the IGRF magnetic conjugate point of the pierce point'),
     'f107': ('sfu', 'solar table', 'daily F10.7 of the observing day'),
@@ -150,7 +149,8 @@ def exposure_columns(mjd, alt, az, download=True):
     tab = stored()
     row = np.full(mjd.size, -1) if tab is None else _match(tab['obstime_mjd'], mjd)
     for a in ARMS if tab is not None else ():
-        row = np.where(np.abs(tab[f'{a}_alt'][row] - np.asarray(alt[a], float)) < MAX_POINTING_DIFF_DEG, row, -1)
+        off = ionosphere.separation_deg(tab[f'{a}_alt'][row], tab[f'{a}_az'][row], alt[a], az[a])
+        row = np.where(off < MAX_POINTING_DIFF_DEG, row, -1)
     new = row < 0
     if new.all():
         return compute_columns(mjd, alt, az, download)
@@ -258,7 +258,7 @@ def exposure_table(iono, thermo, rt):
     return t
 
 
-def build(out, decomp_root, decomp_stem, training_mjd=None):
+def build(out, decomp_root, decomp_stem):
     """Join the three context tables of ``decomp_stem`` (``paths``) with the decomposition into the corpus."""
     from astropy.table import Table
 
@@ -329,8 +329,6 @@ def build(out, decomp_root, decomp_stem, training_mjd=None):
         t[f'{a}_sky_altimeter'] = (zlog[a]['6300'] - 0.5 * zlog[a]['7774']).astype(np.float32)
     t['sky_q'] = np.abs(zlog['near']['7774'] - zlog['far']['7774']
                         - 2 * np.log10(t['near_vtec'] / t['far_vtec'])).astype(np.float32)
-    t['in_training_set'] = (np.zeros(n, bool) if training_mjd is None
-                            else _match(np.sort(np.asarray(training_mjd, np.float64)), mjd) >= 0)
 
     missing = set(COLUMNS) - set(t)
     if missing:
@@ -354,7 +352,6 @@ def main(argv=None):
     ap.add_argument('--out', help='build only the corpus, into this .npz (the three tables must exist)')
     ap.add_argument('--force', action='store_true', help='rebuild the tables and the corpus even if they exist')
     ap.add_argument('--workers', type=int, default=4, help='parallel downloads of GNSS station-days')
-    ap.add_argument('--training-triplet', help='pickled filtered triplet: marks in_training_set')
     ap.add_argument('--decomp-root', help='directory of the median stack and its decompositions')
     ap.add_argument('--stem', help='median-stack file stem (file name without .fits)')
     ap.add_argument('--plot', help='write histograms of this corpus next to it (figs/)')
@@ -362,12 +359,7 @@ def main(argv=None):
     if not (args.decomp_root and args.stem) and (args.out or not args.plot):
         ap.error('--decomp-root and --stem are required to build')
     if args.out:
-        tm = None
-        if args.training_triplet:
-            import pickle
-
-            tm = pickle.loads(Path(args.training_triplet).read_bytes())['obstime_mjd']
-        build(args.out, decomp_root=args.decomp_root, decomp_stem=args.stem, training_mjd=tm)
+        build(args.out, decomp_root=args.decomp_root, decomp_stem=args.stem)
     elif not args.plot:
         build_context(args.decomp_root, args.stem, args.workers, args.force)
     if args.plot:

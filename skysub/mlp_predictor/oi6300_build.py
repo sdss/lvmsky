@@ -227,16 +227,24 @@ def cross_validate(tab, rows, domain, members=1, prepare=None, **model_kw):
 
 
 def scores(tab, pred, sets):
-    """Test-night scatter [dex] of log10 I_obs - log10 I_pred on the training rows and its subsets."""
+    """Test-night scatter [dex] of log10 I_obs - log10 I_pred on the training rows and its subsets.
+
+    ``rows`` counts the subset, ``predicted`` those with a finite residual; the statistics use the latter and are
+    None without any.
+    """
     with np.errstate(divide='ignore', invalid='ignore'):
         r = np.log10(oi6300.K['6300'] * np.asarray(tab['sci_coef_6300'], float)) - pred
     sep = tab['sep_sci_near']
     groups = {'all': sets['train'], 'LMC+SMC': sets['lmcsmc'], 'gas-poor': sets['gaspoor']}
     groups |= {f'separation {lo}-{hi} deg': sets['train'] & (sep >= lo) & (sep < hi) for lo, hi in SEP_BINS}
-    rms = lambda x: float(np.sqrt(np.mean(x**2)))  # noqa: E731
-    return {k: {'rows': int(g.sum()), 'sigma': round(sigma(r[g]), 5), 'rms': round(rms(r[g]), 5),
-                'bias': round(float(np.median(r[g])), 5), 'abs_p95': round(float(np.percentile(np.abs(r[g]), 95)), 5)}
-            for k, g in groups.items()}
+    statistics = {'sigma': sigma, 'rms': lambda x: np.sqrt(np.mean(x**2)), 'bias': np.median,
+                  'abs_p95': lambda x: np.percentile(np.abs(x), 95)}
+    out = {}
+    for name, group in groups.items():
+        x = r[group & np.isfinite(r)]
+        out[name] = {'rows': int(group.sum()), 'predicted': int(x.size)}
+        out[name] |= {k: round(float(f(x)), 5) if x.size else None for k, f in statistics.items()}
+    return out
 
 
 def _sha256(path):

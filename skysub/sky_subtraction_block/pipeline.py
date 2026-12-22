@@ -172,12 +172,10 @@ def run(input_path, *, output=None, seed=None, ensemble=None, gaia_dir=None, job
     if seed_path==output:raise ValueError('Seed and output must differ')
     if seed_path is None:
         default=output.parent/('lvmSFrame-skyml-preparation-'+input_path.name.removeprefix('lvmCFrame-').removesuffix('.gz'))
-        if default.exists():seed_path=default.resolve()
-        else:
-            if ensemble is None:raise ValueError('Supply an ensemble for median/ML preparation or an existing --seed product')
-            # Median/ML/correction stage of the common pipeline, kept in memory; per-fiber LSF fits are off.
-            prepared=common.run(input_path,ensemble,gaia_dir=gaia_dir,output=default,jobs=jobs,survey_only=True,render_sky=False,return_hdus=True,hash_input=False,oi_model=oi_model,oi_model_no_field=oi_model_no_field,bubble_qa=bubble_qa)
-            if keep_preparation:publish_product(prepared,default,input_path);seed_path=default.resolve()
+        if ensemble is None:raise ValueError('Supply an ensemble for median/ML preparation or an existing --seed product')
+        # Median/ML/correction stage of the common pipeline, kept in memory; per-fiber LSF fits are off.
+        prepared=common.run(input_path,ensemble,gaia_dir=gaia_dir,output=default,jobs=jobs,survey_only=True,render_sky=False,return_hdus=True,hash_input=False,oi_model=oi_model,oi_model_no_field=oi_model_no_field,bubble_qa=bubble_qa)
+        if keep_preparation:publish_product(prepared,default,input_path);seed_path=default.resolve()
     # Sky rows in the extinction convention of the preparation (its ensemble); see io.sky_row_factors.
     sky_extinction=str((prepared[0].header if prepared is not None else fits.getheader(seed_path)).get('SKYEXT','DRP')).strip().lower()
     header,slit,wave,flux,ivar,mask,_=read_cframe(input_path,sky_extinction)

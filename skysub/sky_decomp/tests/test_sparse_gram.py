@@ -45,10 +45,13 @@ def test_sparse_and_dense_gram_give_the_same_fit(monkeypatch, spectrum):
     np.testing.assert_allclose(q_sparse, q_dense, rtol=0.0, atol=1e-12 * np.abs(q_dense).max())
     assert len(sparse_problems) == len(dense_problems)
 
-    # Clarabel stops at a 1e-8 relative gap, so the fitted values agree to that level.
+    # The spectra agree.  A coefficient that the data do not constrain may differ by a small part of its error.
     assert sparse.fit_status == dense.fit_status == "Solved"
-    np.testing.assert_allclose(sparse.coef, dense.coef, rtol=0.0, atol=1e-7 * np.abs(dense.coef).max())
+    np.testing.assert_allclose(sparse.bestfit_lsf, dense.bestfit_lsf, rtol=0.0, atol=1e-9 * np.abs(dense.bestfit_lsf).max())
     finite = np.isfinite(dense.coef_err)
+    scale = np.abs(dense.coef).max()
+    allowed = 1e-7 * scale + 1e-6 * np.where(finite, dense.coef_err, 0.0)
+    assert (np.abs(sparse.coef - dense.coef) <= allowed).all()
     np.testing.assert_array_equal(np.isfinite(sparse.coef_err), finite)
     np.testing.assert_allclose(
         sparse.coef_err[finite], dense.coef_err[finite], rtol=0.0, atol=1e-7 * np.abs(dense.coef_err[finite]).max()

@@ -60,9 +60,8 @@ HELP = {
         "Advanced: reuse median/decomposition/ML/correction state from an existing compact "
         "SkyML FITS for this exact CFrame. Not a random seed. Input hash, fiber IDs and "
         "wavelengths must match. A snapshot can be made with --keep-preparation. "
-        "Unset: compute in memory, or reuse an existing adjacent "
-        "lvmSFrame-skyml-preparation-EXPNUM.fits for compatibility. Reused ML predictions "
-        "are preserved even if a model file is supplied."
+        "The saved ML prediction is used even if a model file is supplied. "
+        "Unset: compute everything; a snapshot beside the output is not read."
     ),
     "keep_preparation": (
         "Also save newly computed median/ML/correction state beside the final product as "

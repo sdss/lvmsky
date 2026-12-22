@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Fixed
+
+- Context lookup, OH correction mask and reuse of saved preparations (2026-12-22):
+  - Context tables: a stored exposure is accepted by the angle on the sky of each telescope, not by altitude alone
+    (`iono_corpus.exposure_columns`, plasma-bubble QA).
+  - The Halpha velocity behind the OH correction mask uses a usable sky arm when the near one failed. The sky of such
+    exposures changes (near arm failed in 33 of the 17992 exposures of the 1.4.0-alpha stack); all others keep theirs.
+  - A saved preparation is used only when `--reuse-state` or `--reuse-state-dir` names it. One beside the output, maybe
+    from another model, was picked up silently.
+  - `oi6300_build.scores` gives None for an empty group instead of failing before the model is saved.
+  - `mlp_predictor.train` writes `<model>.pt.split.csv`: the part (train, val, test) of each training exposure. The
+    corpus column `in_training_set` and `--training-triplet` are gone; existing corpus files keep the column.
+  - Tests: the Moon/Zodi reference is compared at the site it was computed for; the sparse Gram test compares spectra
+    and allows for the error of unconstrained coefficients.
+
 ### Added
 
 - Block LSF from Gaia-contaminated Sky fibers (2026-12-17). The block method no longer takes the preparation's

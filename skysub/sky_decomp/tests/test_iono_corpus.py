@@ -21,11 +21,10 @@ def test_every_quantity_exists_for_each_arm():
 @pytest.mark.skipif(not CORPUS, reason='no corpus file')
 def test_corpus_file_matches_columns_and_ionosphere_rows():
     table, cols = iono_corpus.load(CORPUS[0])
-    assert set(cols) == set(iono_corpus.COLUMNS)
+    assert set(iono_corpus.COLUMNS) <= set(cols)
     assert np.array_equal(table['obstime_mjd'], ionosphere._bundled_tables()['obstime_mjd'])
     assert np.isfinite(table['sci_vtec']).all() and np.isfinite(table['far_hmf2']).all()
     assert np.isnan(table['sci_sky_altimeter']).all()  # Science's own lines are never a feature
-    assert table['in_training_set'].sum() > 10000
 
 
 def test_match_takes_the_nearer_neighbour_within_the_tolerance():
@@ -53,10 +52,12 @@ def test_exposure_of_a_stored_corpus_is_read_and_another_one_is_computed(tmp_pat
 
     monkeypatch.setattr(iono_corpus, 'compute_columns', compute)
     point = lambda *v: {a: np.array(v) for a in iono_corpus.ARMS}  # noqa: E731
-    t = iono_corpus.exposure_columns([60000.2], point(2.0), point(0.0))
+    t = iono_corpus.exposure_columns([60000.2], point(2.0), point(2.0))
     assert computed == [] and t['sci_vtec'][0] == 2.0  # stored: nothing is computed
-    t = iono_corpus.exposure_columns([60000.1, 60000.2, 60000.3], point(1.0, 2.5, 1.0), point(0.0, 0.0, 0.0))
+    t = iono_corpus.exposure_columns([60000.1, 60000.2, 60000.3], point(1.0, 2.5, 1.0), point(1.0, 2.0, 0.0))
     assert computed == [[60000.2, 60000.3]]  # another pointing at a stored time, and a time that is not stored
+    t2 = iono_corpus.exposure_columns([60000.2], point(2.0), point(182.0))
+    assert t2['sci_vtec'][0] == 9.0  # the same time and altitude, the opposite azimuth
     assert list(t['far_hmf2']) == [1.0, 9.0, 9.0] and list(t['near_ionex_source']) == ['UQRG', 'CODG', 'CODG']
     iono_corpus.stored.cache_clear()
 

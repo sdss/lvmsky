@@ -140,6 +140,8 @@ def test_build_row_sets_folds_and_cross_validation():
                                            for k, s in enumerate(seen))
     s = ob.scores(tab, pred, sets)
     assert s['all']['rows'] == 399 and s['LMC+SMC']['rows'] == 199
+    empty = ob.scores(tab, pred, sets | {'lmcsmc': np.zeros_like(sets['lmcsmc'])})['LMC+SMC']
+    assert empty == {'rows': 0, 'predicted': 0, 'sigma': None, 'rms': None, 'bias': None, 'abs_p95': None}
     base = oi6300.OI6300Model().base(tab, alpha=1.0)  # SkyNear rescaled, no correction
     y = np.log10(oi6300.K['6300'] * tab['sci_coef_6300'])
     assert s['all']['sigma'] < 0.7 * ob.sigma((y - base)[sets['train']])

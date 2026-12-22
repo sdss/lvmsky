@@ -341,7 +341,7 @@ def batch(
         "Advanced: existing snapshots from earlier --keep-preparation runs. Preserve-tree mode expects "
         "DIR/TILEGROUP/TILE/MJD/lvmSFrame-skyml-preparation-00011017.fits; flat mode "
         "expects that basename directly under DIR. Each executing exposure needs matching state. "
-        "Unset: ordinary in-memory processing or compatible adjacent-state lookup."),
+        "Unset: compute everything; snapshots beside the outputs are not read."),
         rich_help_panel="Optional saved-state reuse")] = None,
     keep_preparation: Keep = False,
     jobs: Jobs = 1,

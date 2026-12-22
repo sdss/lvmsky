@@ -179,7 +179,8 @@ To recompute and replace existing final products, add
 stays in place during fitting and writing; only a fully written replacement
 is atomically published. Calculation/write failures leave the previous result
 untouched. This policy does not overwrite input CFrames or saved preparation
-snapshots, and does not change the existing preparation-reuse rules.
+snapshots. A saved preparation is read only when `--reuse-state` or
+`--reuse-state-dir` names it; one lying beside the output is ignored.
 The default remains `--on-existing error`; `skip` verifies and reuses
 matching products rather than recomputing them.
 

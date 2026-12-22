@@ -266,3 +266,17 @@ def test_oi6300_model_feature_is_the_square_root_with_a_sky_fallback():
         assert tri[arm][:, 1:].tolist() == [[2.0, 1.0], [4.0, 0.0], [5.0, 0.0]]
     data._augment_triplet_with_oi6300(tri, [1.0, 1.0, 1.0], near, ['OH_x', 'ATOM_Or'])  # replaces, does not repeat
     assert tri['ctx_sci'].shape == (3, 3) and tri['ctx_sci'][:, 1:].tolist() == [[1.0, 1.0]] * 3
+
+
+def test_split_record_names_the_part_of_every_training_row(tmp_path):
+    from astropy.io import fits
+    from astropy.table import Table
+
+    from mlp_predictor.train import write_split
+
+    meta = tmp_path / 'meta.fits'
+    fits.HDUList([fits.PrimaryHDU(), fits.BinTableHDU(Table({'expnum': [10, 11, 12, 13]}), name='META')]).writeto(meta)
+    rows = {'row_index': [3, 0, 2], 'obstime_mjd': [60003.0, 60000.0, 60002.0]}
+    write_split(tmp_path / 's.csv', rows, meta, {'train': [0], 'val': [2], 'test': [1]})
+    assert (tmp_path / 's.csv').read_text().splitlines()[1:] == [
+        '13,60003.00000000,train', '10,60000.00000000,test', '12,60002.00000000,val']

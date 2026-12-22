@@ -114,6 +114,18 @@ def corpus_id(rows, stem):
     return {'decomp_stem': str(stem), 'rows': int(len(rows['obstime_mjd'])), 'sha256': digest.hexdigest()}
 
 
+def write_split(path, rows, meta_path, parts):
+    """CSV of every training row: exposure number, time and the part (train, val, test) it belongs to."""
+    from astropy.io import fits
+
+    expnum = np.asarray(fits.getdata(meta_path, 'META')['expnum'])[np.asarray(rows['row_index'], int)]
+    part = np.full(expnum.size, '', dtype='U5')
+    for name, index in parts.items():
+        part[np.asarray(index, int)] = name
+    lines = [f'{e},{t:.8f},{p}' for e, t, p in zip(expnum, rows['obstime_mjd'], part)]
+    Path(path).write_text('expnum,obstime_mjd,part\n' + '\n'.join(lines) + '\n')
+
+
 def train(decomp_root, stem, output, overrides=None):
     """Train the ensemble on the stack ``decomp_root/stem`` and save it to ``output``."""
     from . import compressor, data, serialization, trainer, wavelengths
@@ -141,6 +153,7 @@ def train(decomp_root, stem, output, overrides=None):
               *(paths.decomp_fits(a) for a in ('sci', 'sky1', 'sky2')), *iono_corpus.paths(stem).values()]
     record = corpus_id(rows, stem) | {'input_files': check.file_record(inputs)}
     Path(f'{saved}.corpus.json').write_text(json.dumps(record, indent=1) + '\n')
+    write_split(f'{saved}.split.csv', rows, paths.input_fits_meta, {'train': fit, 'val': val, 'test': test})
     return saved
 
 

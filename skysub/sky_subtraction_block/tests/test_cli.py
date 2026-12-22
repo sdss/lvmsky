@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -101,7 +102,8 @@ def test_help_does_not_import_the_scientific_runtime():
         "assert 'torch' not in sys.modules; "
         "assert 'skysub.sky_subtraction_block.pipeline' not in sys.modules"
     )
-    subprocess.run([sys.executable, "-c", code], check=True)
+    subprocess.run([sys.executable, "-c", code], check=True,
+                   env=dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path)))
 
 
 @pytest.mark.parametrize("bad", ["1:0", ":", "1,,2", "one", "1:2:3", "-1"])
@@ -512,7 +514,7 @@ def test_batch_forwards_sky_coefficient_mode(cframe,model,tmp_path,monkeypatch,i
     assert captured['fit_sky_fibers'] is individual
 
 
-def test_explicit_and_adjacent_saved_state(cframe, model, tmp_path):
+def test_saved_state_is_used_only_when_selected(cframe, model, tmp_path):
     source = cframe()
     root = tmp_path / "states"
     root.mkdir()
@@ -526,8 +528,8 @@ def test_explicit_and_adjacent_saved_state(cframe, model, tmp_path):
     fits.HDUList(hdus).writeto(saved)
     item = planning.exposure_from_file(source)
     item.output = root / "lvmSFrame-skyml-block-00011017.fits"
-    planning.prepare_exposure(item, dict(model, ensemble=None))
-    assert item.seed == saved and item.state_mode == "reuse adjacent saved state"
+    planning.prepare_exposure(item, model)  # a snapshot beside the output may come from another model
+    assert item.seed is None and item.state_mode == "compute state in memory"
     explicit = planning.exposure_from_file(source)
     explicit.output = tmp_path / "other/lvmSFrame-skyml-block-00011017.fits"
     planning.prepare_exposure(explicit, dict(model, ensemble=None), seed=saved)

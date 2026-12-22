@@ -358,39 +358,22 @@ def prepare_exposure(item, model, *, seed=None, implementation=None, on_existing
     if not item.input_path.is_file():
         raise FileNotFoundError(item.input_path)
     input_stat = file_identity(item.input_path)
-    adjacent = item.output.parent / ("lvmSFrame-skyml-preparation-" +
-                                      item.input_path.name.removeprefix("lvmCFrame-").removesuffix(".gz"))
-    item.seed = Path(seed).expanduser().resolve() if seed else (adjacent if adjacent.exists() else None)
-    item.state_mode = "reuse explicitly selected state" if seed else (
-        "reuse adjacent saved state" if item.seed else "compute state in memory")
+    item.seed = Path(seed).expanduser().resolve() if seed else None
+    item.state_mode = "reuse explicitly selected state" if seed else "compute state in memory"
     state_stat = None
     ensemble_stat = None
-    same_computed_snapshot = False
     if item.seed is not None:
         if item.seed == item.output:
             raise ValueError("Saved state and output must differ")
         _check_state(item.seed, item, input_stat)
         state_stat = file_identity(item.seed)
-        if seed is None and item.output.exists() and on_existing == "skip" and model.get("ensemble"):
-            from astropy.io import fits
-            with fits.open(item.output, memmap=True) as previous:
-                provenance = read_metadata(previous)
-            same_computed_snapshot = (
-                provenance.get("preparation_stat") == state_stat
-                and provenance.get("cli_run", {}).get("state_mode") == "compute state in memory"
-            )
-            if same_computed_snapshot:
-                # --keep-preparation must not prevent resuming its own completed calculation.
-                state_stat = None
-                ensemble = Path(model["ensemble"]).expanduser().resolve()
-                ensemble_stat = file_identity(ensemble)
     else:
         if not model.get("ensemble"):
             raise ValueError(f"--ml-model-file (alias --ensemble) is required for exposure {item.expnum} computing state anew")
         ensemble = Path(model["ensemble"]).expanduser().resolve()
         ensemble_stat = file_identity(ensemble)
     gaia_stat = None
-    if (item.seed is None or same_computed_snapshot) and model.get("gaia_dir"):
+    if item.seed is None and model.get("gaia_dir"):
         gaia = Path(model["gaia_dir"]).expanduser().resolve() / f"lvmGAIA-fibers-{item.expnum:08d}.fits"
         if gaia.is_file():
             gaia_stat = file_identity(gaia)
@@ -399,10 +382,10 @@ def prepare_exposure(item, model, *, seed=None, implementation=None, on_existing
                        ensemble_stat=ensemble_stat, gaia_cache_stat=gaia_stat,
                        block_settings=scientific, settings=SETTINGS.asdict(),
                        implementation_sha256=implementation or scientific_implementation())
-    if item.seed is None or same_computed_snapshot:  # [O I] models absent: fingerprints unchanged
+    if item.seed is None:  # [O I] models absent: fingerprints unchanged
         fingerprint |= {f"{name}_stat": file_identity(Path(model[name]).expanduser().resolve())
                         for name in ("oi_model", "oi_model_no_field") if model.get(name)}
-    if model.get("bubble_qa") is False and (item.seed is None or same_computed_snapshot):  # the product has no flag
+    if model.get("bubble_qa") is False and item.seed is None:  # the product has no flag
         fingerprint["bubble_qa"] = False
     item.fingerprint = hashlib.sha256(json.dumps(fingerprint, sort_keys=True).encode()).hexdigest()
     if item.output.exists() and on_existing == "skip":

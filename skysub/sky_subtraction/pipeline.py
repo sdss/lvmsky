@@ -379,14 +379,14 @@ def plasma_bubble_qa(header, settings=SETTINGS, download=True, near=None):
         when = Time(str(header['OBSTIME']).strip(), scale='utc')
         site = EarthLocation(lat=ionosphere.LCO_LAT_DEG * u.deg, lon=ionosphere.LCO_LON_DEG * u.deg,
                              height=ionosphere.LCO_HEIGHT_M * u.m)
-        ipp, alt = {}, {}
+        ipp, direction = {}, {}
         for label in TELESCOPES:
             ra, dec = adapter.telescope_coords(header, label)
             aa = SkyCoord(ra * u.deg, dec * u.deg).transform_to(AltAz(obstime=when, location=site))
-            alt[label] = aa.alt.deg
+            direction[label] = aa.alt.deg, aa.az.deg
             if aa.alt.deg > 5.0:
                 ipp[label] = ionosphere.pierce_point(aa.alt.deg, aa.az.deg)[:2]
-        stored = _bubble_from_tables(when.mjd, alt, near, settings.roti_bubble_threshold) if near else None
+        stored = _bubble_from_tables(when.mjd, direction, near, settings.roti_bubble_threshold) if near else None
         if stored is not None:
             return stored
         out = roti.exposure_flag(when.mjd, ipp, settings.roti_bubble_threshold, settings.roti_radius_km,
@@ -397,8 +397,11 @@ def plasma_bubble_qa(header, settings=SETTINGS, download=True, near=None):
         return {'bubble': -1, 'errors': [repr(error)], 'telescopes': {}}
 
 
-def _bubble_from_tables(mjd, alt, near, threshold, tol_deg=0.05):
-    """``plasma_bubble_qa`` from the stored ROTI of the context tables; None when the exposure is not there."""
+def _bubble_from_tables(mjd, direction, near, threshold, tol_deg=0.05):
+    """``plasma_bubble_qa`` from the stored ROTI of the context tables; None when the exposure is not there.
+
+    ``direction``: telescope label -> (altitude, azimuth) [deg].
+    """
     table = ionosphere._bundled_tables()
     if table is None or near not in ('SkyE', 'SkyW'):
         return None
@@ -406,7 +409,8 @@ def _bubble_from_tables(mjd, alt, near, threshold, tol_deg=0.05):
     row = int(np.argmin(np.abs(times - mjd))) if times.size else -1
     labels = dict(sci='Sci', near=near, far='SkyW' if near == 'SkyE' else 'SkyE')
     if row < 0 or abs(times[row] - mjd) > 1e-7 or any(
-            abs(float(table[f'{r}_alt'][row]) - alt[label]) > tol_deg for r, label in labels.items()):
+            ionosphere.separation_deg(table[f'{r}_alt'][row], table[f'{r}_az'][row], *direction[label]) > tol_deg
+            for r, label in labels.items()):
         return None
     stored = roti.bundled_table()
     out = {'source': 'context-table', 'threshold': threshold, 'radius_km': 200.0, 'window_min': 10.0,
@@ -473,11 +477,13 @@ def estimate_corrections(frame, median_fits, ml, medians, stack, near, settings=
     # Reconstruction rebuilds the line masks from the Science median LSF and these velocities.
     residual_info['line_protection_velocities_km_s'] = list(velocities)
     science = medians['Sci']
+    # The sky spectrum removes OH next to Halpha when the velocity of the nebula is measured: a usable arm only.
+    reference_arm = arm_slots(median_fits.failed_arms)[near]
     science_mask = data.science_line_mask_rows(
         stack,
         wave,
         science.flux,
-        medians[near].flux,
+        medians[reference_arm].flux,
         extra_lines=NEBULAR_LINES_RED,
         widen_if_unmeasured_km_s=UNMEASURED_VELOCITY_KM_S,
     )

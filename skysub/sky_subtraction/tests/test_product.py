@@ -418,16 +418,47 @@ def test_bubble_flag_read_from_context_tables(monkeypatch):
     table = {'obstime_mjd': np.array([60000.1, 60000.2])}
     roti_table = {}
     for role, alt in (('sci', 50.0), ('near', 60.0), ('far', 40.0)):
-        table |= {f'{role}_alt': np.array([alt, alt]), f'{role}_ipp_lat': np.array([-30.0, -30.0]),
+        table |= {f'{role}_alt': np.array([alt, alt]), f'{role}_az': np.array([10.0, 10.0]),
+                  f'{role}_ipp_lat': np.array([-30.0, -30.0]),
                   f'{role}_ipp_lon': np.array([-70.0, -70.0])}
         roti_table |= {f'{role}_roti_max': np.array([0.2, 1.5 if role == 'far' else 0.1]),
                        f'{role}_roti_n': np.array([5, 3])}
     monkeypatch.setattr(pipeline.ionosphere, '_bundled_tables', lambda: table)
     monkeypatch.setattr(pipeline.roti, 'bundled_table', lambda: roti_table)
-    alt = {'Sci': 50.0, 'SkyE': 60.0, 'SkyW': 40.0}
+    alt = {'Sci': (50.0, 10.0), 'SkyE': (60.0, 10.0), 'SkyW': (40.0, 10.0)}
     quiet = pipeline._bubble_from_tables(60000.1, alt, 'SkyE', 1.0)
     assert quiet['source'] == 'context-table' and quiet['bubble'] == 0
     bubble = pipeline._bubble_from_tables(60000.2, alt, 'SkyE', 1.0)
     assert bubble['bubble'] == 1 and bubble['telescopes']['SkyW']['roti_max'] == 1.5
     assert pipeline._bubble_from_tables(60000.2, alt, 'SkyW', 1.0) is None  # near/far pointings do not match
+    turned = alt | {'Sci': (50.0, 190.0)}
+    assert pipeline._bubble_from_tables(60000.2, turned, 'SkyE', 1.0) is None  # same altitude, another azimuth
     assert pipeline._bubble_from_tables(60000.3, alt, 'SkyE', 1.0) is None  # not in the tables
+
+
+@pytest.mark.parametrize('failed, expected', [((), 1.0), (('SkyE',), 2.0), (('SkyW',), 1.0)])
+def test_halpha_velocity_is_measured_with_a_usable_sky_arm(monkeypatch, failed, expected):
+    wave = np.array([6562.0, 6563.0])
+    medians = {k: SimpleNamespace(flux=np.full(2, v), ivar=np.ones(2)) for k, v in
+               (('Sci', 0.0), ('SkyE', 1.0), ('SkyW', 2.0))}
+    fit = SimpleNamespace(lsf_state=None)
+    fits_ = SimpleNamespace(science_model=None, results=dict.fromkeys(medians, fit), failed_arms=failed)
+    zero = dict.fromkeys(('moon', 'zodi', 'oh'), np.zeros(2))
+    monkeypatch.setattr(pipeline, 'render', lambda *a: (np.zeros(2), zero, {}))
+    monkeypatch.setattr(pipeline, '_sky_arm', lambda *a: None)
+    monkeypatch.setattr(pipeline.adapter, 'telescope_coords', lambda *a: (0.0, 0.0))
+    monkeypatch.setattr(pipeline, 'protection_velocities', lambda *a: ())
+    monkeypatch.setattr(pipeline, 'exposure_line_masks', lambda *a: None)
+    monkeypatch.setattr(pipeline, 'residual_protection', lambda *a: {})
+    monkeypatch.setattr(pipeline, 'sky_arm_residual_correction', lambda *a, **k: (np.zeros(2), {}))
+    used = []
+
+    def mask(stack, wave, science, sky, **kwargs):
+        used.append(sky[0])
+        raise StopIteration
+
+    monkeypatch.setattr(pipeline.data, 'science_line_mask_rows', mask)
+    frame = SimpleNamespace(wave=wave, header={})
+    with pytest.raises(StopIteration):
+        pipeline.estimate_corrections(frame, fits_, SimpleNamespace(coef=None), medians, None, 'SkyE')
+    assert used == [expected]

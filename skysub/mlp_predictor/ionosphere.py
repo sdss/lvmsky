@@ -391,6 +391,13 @@ def _table_expnum(path, obstime_mjd):
 GEOMETRY_TOL_DEG = 0.1
 
 
+def separation_deg(alt1, az1, alt2, az2):
+    """Angle on the sky between two horizontal directions; all in degrees."""
+    a1, z1, a2, z2 = (np.radians(np.asarray(x, np.float64)) for x in (alt1, az1, alt2, az2))
+    cos = np.sin(a1) * np.sin(a2) + np.cos(a1) * np.cos(a2) * np.cos(z1 - z2)
+    return np.degrees(np.arccos(np.clip(cos, -1.0, 1.0)))
+
+
 def context_from_tables(mjd, alt_by_role, az_by_role, expnum=None, tol_deg=GEOMETRY_TOL_DEG):
     """Rows of the bundled tables for each query exposure, by exposure number, or by obstime without numbers.
 
@@ -409,11 +416,9 @@ def context_from_tables(mjd, alt_by_role, az_by_role, expnum=None, tol_deg=GEOME
     else:
         pos = np.clip(np.searchsorted(tab['obstime_mjd'], mjd), 0, tab['obstime_mjd'].size - 1)
         found = np.abs(tab['obstime_mjd'][pos] - mjd) < 1e-9
-    for role in ROLES:  # angle on the sky between the stored and the queried direction
-        a1, z1 = np.radians(tab[f'{role}_alt'][pos].astype(np.float64)), np.radians(tab[f'{role}_az'][pos])
-        a2, z2 = np.radians(np.asarray(alt_by_role[role], np.float64)), np.radians(np.asarray(az_by_role[role]))
-        cos = np.sin(a1) * np.sin(a2) + np.cos(a1) * np.cos(a2) * np.cos(z1 - z2)
-        found &= np.degrees(np.arccos(np.clip(cos, -1.0, 1.0))) < tol_deg
+    for role in ROLES:
+        found &= separation_deg(tab[f'{role}_alt'][pos], tab[f'{role}_az'][pos],
+                                alt_by_role[role], az_by_role[role]) < tol_deg
     return found, pos[found]
 
 
