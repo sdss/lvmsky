@@ -2,7 +2,7 @@
 
 From this directory, or with `skysub` on the Python path:
 
-    from geocoronal_semi_empirical import SemiEmpiricalModel, download_solar_tables
+    from geocoronal_semi_empirical import SemiEmpiricalModel, load_night_anchors
 
     model = SemiEmpiricalModel.load()
     result = model.predict_exposure("2024-03-15T02:30:00", 130.0, -35.0)
@@ -16,9 +16,18 @@ background is reported separately and is used only for calibration fields.
 Out-of-range pointings receive NaN. Check `in_training_dates` too when using
 the fit outside the survey epoch.
 
-To use same-half-night far-sky measurements:
+To use same-half-night far-sky measurements from the notebook's CSV:
 
-    night = model.predict_night(anchors, "2024-03-15T02:30:00", 130.0, -35.0)
+    night = model.predict_night(
+        obstime="2024-03-08T09:14:48.722", ra=201.941410, dec=-43.020030,
+    )
+    print(night[["G_context", "G_night", "n_anchors"]])
+
+The default CSV is beside this module. Pass `anchors_csv` for a different
+file. To inspect or reuse a night's measurements, call
+`load_night_anchors(obstime, csv_path=...)`.
+The resulting table can also be passed as the first argument to
+`model.predict_night(anchors, obstime, ra, dec)`.
 
 `anchors` has columns `obstime, ra, dec, R, R_err`. Its Hα measurements and
 errors are in Rayleighs, corrected at the sky pointing's airmass. An optional
@@ -33,6 +42,8 @@ R, R_err` and optionally `exptime_s`. Save it with `model.save(path)`.
 
 The repository includes the solar tables used for the original fit.
 To refresh them for a date interval without replacing the originals:
+
+    from geocoronal_semi_empirical import download_solar_tables
 
     tables = download_solar_tables("2024-01-01", "2024-03-31", directory="solar")
     result = model.predict_exposure("2024-03-15T02:30:00", 130.0, -35.0,
@@ -62,10 +73,13 @@ import geocoronal_context_model as context
 
 
 DEFAULT_MODEL = Path(__file__).with_name("geocoronal_semi_empirical.json")
+DEFAULT_ANCHOR_CSV = Path(__file__).with_name("geocoronal_flux_far_sky.csv")
 DEFAULT_SOLAR_DIR = Path.home() / ".cache" / "lvmsky" / "geocoronal_solar"
 GFZ_URL = "https://kp.gfz.de/app/files/Kp_ap_Ap_SN_F107_since_1932.txt"
 LASP_URL = "https://lasp.colorado.edu/lisird/latis/dap"
 SOLAR_PROXIES = ["f107_lag1", "f107_t81", "lyb_lag1", "lyb_27", "eve_interp"]
+ANCHOR_COLUMNS = ["obstime", "ra", "dec", "R", "R_err"]
+FAR_SKY_TO_R = 1e-16 / (np.pi * (35.3 / 2)**2 * 5.661e-18)
 
 
 def feature_blocks(d, train=None, *, state=None, return_state=False):
@@ -202,20 +216,21 @@ def cv_predict(frame, folds):
     return {"total": total, "G": geo, "background": background, "anchors": anchors}
 
 
-def _exposure_context(obstime, ra, dec, exptime_s, solar_dir):
+def _utc_jd(obstime):
     from astropy.time import Time
 
     if isinstance(obstime, Time):
-        jd = np.asarray(obstime.utc.jd)
-    else:
-        value = np.asarray(obstime)
-        if value.dtype.kind in "iuf":
-            jd = value.astype(float)
-        else:
-            if value.dtype.kind == "O":
-                value = value.astype(str)
-            jd = Time(value, scale="utc").jd
-    jd, ra, dec, duration = np.broadcast_arrays(jd, np.asarray(ra, float), np.asarray(dec, float),
+        return np.asarray(obstime.utc.jd)
+    value = np.asarray(obstime)
+    if value.dtype.kind in "iuf":
+        return value.astype(float)
+    if value.dtype.kind == "O":
+        value = value.astype(str)
+    return np.asarray(Time(value, scale="utc").jd)
+
+
+def _exposure_context(obstime, ra, dec, exptime_s, solar_dir):
+    jd, ra, dec, duration = np.broadcast_arrays(_utc_jd(obstime), np.asarray(ra, float), np.asarray(dec, float),
                                                np.asarray(exptime_s, float))
     if (not all(np.isfinite(v).all() for v in (jd, ra, dec, duration))
             or np.any(np.abs(dec) > 90) or np.any(duration < 0)):
@@ -236,6 +251,58 @@ def _in_range(frame):
 
 def _half_night(jd):
     return 2 * np.floor(jd).astype(int) + ((jd % 1) * 24 >= 16.5)
+
+
+def load_night_anchors(obstime, csv_path=DEFAULT_ANCHOR_CSV, *, exptime_s=context.EXPTIME_S):
+    """Load calibrated far-sky anchors for the observing night of each target time.
+
+    Accepts the notebook's far-sky CSV, including pandas-supported compressed
+    files. UTC noon separates LCO nights. A night is assigned using the midpoint
+    of each exposure. The target times follow predict_exposure's UTC convention.
+
+    Drops failed line fits and rows with line errors outside (0, 1) R, as in
+    the notebook. Returns an empty anchor table when no rows qualify. Call
+    predict_night to apply the same-half-night, geometry, and WHAM-field cuts
+    for each target. The CSV's optional expnum and exptime_s columns are kept.
+    """
+    jd, duration = np.broadcast_arrays(_utc_jd(obstime), np.asarray(exptime_s, dtype=float))
+    if not np.isfinite(jd).all() or not np.isfinite(duration).all() or np.any(duration < 0):
+        raise ValueError("Use finite UTC times and nonnegative, finite exposure durations.")
+    nights = np.unique(np.floor(jd + duration / 172800))
+    required = {"obstime", "sky_far_ra", "sky_far_dec", "sky_far_label", "sci_airmass",
+                "skye_airmass", "skyw_airmass", "flux", "flux_err", "ok"}
+    optional = {"fit_failed", "expnum", "exptime_s"}
+    path = Path(csv_path).expanduser()
+    try:
+        rows = pd.read_csv(path, usecols=lambda name: name in required | optional)
+    except FileNotFoundError as e:
+        raise FileNotFoundError(f"Far-sky anchor CSV not found at {path}. "
+                                "Provide the notebook's geocoronal_flux_far_sky.csv.") from e
+    missing = required - set(rows.columns)
+    if missing:
+        raise ValueError(f"Far-sky anchor CSV is missing columns: {', '.join(sorted(missing))}")
+
+    quality = rows.ok.eq(True) & rows.obstime.notna() & rows.sky_far_label.isin(["SkyE", "SkyW"])
+    if "fit_failed" in rows:
+        quality &= rows.fit_failed.eq(False)
+    rows = rows.loc[quality].copy()
+    extras = [name for name in ("expnum", "exptime_s") if name in rows]
+    if rows.empty:
+        return pd.DataFrame(columns=ANCHOR_COLUMNS + extras)
+
+    ra, dec = rows.sky_far_ra, rows.sky_far_dec
+    anchor_duration = rows.get("exptime_s", context.EXPTIME_S)
+    midpoint = _utc_jd(rows.obstime) + anchor_duration / 172800
+    sky_airmass = np.where(rows.sky_far_label.eq("SkyE"), rows.skye_airmass, rows.skyw_airmass)
+    scale = FAR_SKY_TO_R * context.extinction_factor(sky_airmass, rows.sci_airmass)
+    flux, error = rows.flux * scale, rows.flux_err * scale
+    use = (np.isin(np.floor(midpoint), nights) & np.isfinite(ra) & np.isfinite(dec) & dec.abs().le(90)
+           & np.isfinite(anchor_duration) & (anchor_duration >= 0) & np.isfinite(flux)
+           & np.isfinite(sky_airmass) & (sky_airmass > 0)
+           & np.isfinite(rows.sci_airmass) & rows.sci_airmass.gt(0)
+           & error.between(0, 1, inclusive="neither"))
+    anchors = rows.rename(columns={"sky_far_ra": "ra", "sky_far_dec": "dec"}).assign(R=flux, R_err=error)
+    return anchors.loc[use, ANCHOR_COLUMNS + extras].sort_values("obstime", kind="stable").reset_index(drop=True)
 
 
 @dataclass
@@ -329,12 +396,22 @@ class SemiEmpiricalModel:
         frame.loc[use, "G"], frame.loc[use, "background"] = self.predict_parts(frame.loc[use])
         return frame
 
-    def predict_night(self, anchors, obstime, ra, dec, exptime_s=context.EXPTIME_S, *,
-                      solar_dir=None, field_sep_max=1.0):
+    def predict_night(self, anchors=None, obstime=None, ra=None, dec=None, exptime_s=context.EXPTIME_S, *,
+                      anchors_csv=None, solar_dir=None, field_sep_max=1.0):
         """Rescale G using valid far-sky anchors from other fields in the same half-night.
 
+        Pass an anchor DataFrame or supply obstime, ra, and dec as keywords to
+        load measurements from anchors_csv. The default CSV is beside this
+        module. An empty anchor selection returns the context prediction.
         The returned sigma describes the anchor scale fit alone.
         """
+        if any(value is None for value in (obstime, ra, dec)):
+            raise TypeError("predict_night requires obstime, ra, and dec.")
+        if anchors is not None and anchors_csv is not None:
+            raise ValueError("Provide an anchor DataFrame or anchors_csv.")
+        if anchors is None:
+            anchors = load_night_anchors(obstime, DEFAULT_ANCHOR_CSV if anchors_csv is None else anchors_csv,
+                                         exptime_s=exptime_s)
         target = self.predict_exposure(obstime, ra, dec, exptime_s, solar_dir=solar_dir)
         target["G_context"] = target.G
         target["G_night"] = target.G
